@@ -28,6 +28,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       checks: read # the CI result of the commit
@@ -89,6 +90,7 @@ jobs:
   package:
     needs: check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -116,6 +118,7 @@ jobs:
   extensions:
     needs: check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -144,6 +147,7 @@ jobs:
     needs: [check, package, extensions]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: release
     permissions:
       contents: write # the GitHub release

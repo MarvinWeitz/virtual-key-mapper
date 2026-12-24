@@ -6,11 +6,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A bad release is often pulled within days; wait before proposing it. Security updates don't wait.
+    cooldown:
+      default-days: 7
     labels: [dependencies]
   - package-ecosystem: npm
     directories: [/vscode-extension, /vscode-extension/local]
     schedule:
       interval: weekly
+    # A bad release is often pulled within days; wait before proposing it. Security updates don't wait.
+    cooldown:
+      default-days: 7
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
@@ -23,6 +29,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A bad release is often pulled within days; wait before proposing it. Security updates don't wait.
+    cooldown:
+      default-days: 7
     groups:
       actions-minor-and-patch:
         update-types: [minor, patch]
