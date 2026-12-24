@@ -13,9 +13,10 @@ permissions:
   contents: read
 
 jobs:
-  # macOS runners are scarce: a job can wait for an hour and then be cancelled. So macOS runs once per
-  # change, in the merge queue, and in runs started by hand. Pull requests and pushes to main test
-  # Linux and Windows only; nothing reaches main through the queue without passing on macOS.
+  # macOS runners are scarce: a job can wait for hours and then be cancelled. So macOS runs once per
+  # change, after the merge on main, and in runs started by hand. Pull requests and the merge queue
+  # test Linux and Windows only, so a missing macOS machine never holds up a merge. A release
+  # requires the macOS pass ("Tested on macOS") on its commit.
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -27,11 +28,11 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = merge_group ] || [ "$EVENT" = workflow_dispatch ]; then
+          if [ "$EVENT" = push ] || [ "$EVENT" = workflow_dispatch ]; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
             echo 'systems=["ubuntu-latest", "windows-latest", "macos-latest"]' >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::macOS is tested in the merge queue, or when this workflow is run by hand."
+            echo "::notice::macOS is tested on main after the merge, or when this workflow is run by hand."
             echo "macos=false" >> "$GITHUB_OUTPUT"
             echo 'systems=["ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
           fi
@@ -193,8 +194,8 @@ jobs:
     # job and platform above. always() makes it run, and fail, when one of them fails; a skipped
     # required check would count as passing.
     name: Test features
-    # Runs without macOS on pull requests and pushes, and fails when a macOS job fails or is cancelled
-    # where it runs (merge queue, by hand).
+    # Runs without macOS on pull requests and in the merge queue, and fails when a macOS job fails or
+    # is cancelled where it runs (main, by hand).
     needs: [plan, test, live, vault, devcontainer, vscode-extension]
     if: always()
     runs-on: ubuntu-latest
@@ -206,8 +207,8 @@ jobs:
             test "$result" = "success"
           done
 
-  # Release reads this check to know that the commit passed on macOS too: pushes to main skip macOS,
-  # so "Test features" alone does not say so.
+  # Release reads this check to know that the commit passed on macOS too: the merge queue skips macOS
+  # on the same commit, so "Test features" alone does not say so.
   macos-summary:
     name: Tested on macOS
     needs: [plan, test-summary]

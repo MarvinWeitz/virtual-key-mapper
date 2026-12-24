@@ -505,7 +505,7 @@ supported gateway, the headers a proxy must pass, certificates and installation 
 All three share one version. Releases are made by the "Release" workflow in the Actions tab, which
 
 1. accepts only a commit on `main` on which CI passed (the **Test features** check), on macOS too
-   (the **Tested on macOS** check from the merge queue, or from running "CLI checks" by hand on `main`),
+   (the **Tested on macOS** check, from CI on `main` after the merge or from running "CLI checks" by hand),
 2. requires a `## VERSION - DATE` entry in [`CHANGELOG.md`](CHANGELOG.md),
 3. runs the unit tests again and builds the package and the extensions in jobs without publishing
    rights,
@@ -533,7 +533,7 @@ again and skips what is already published; its "dry run" option only checks and 
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up the checkout,
 run the tests (including the live tests with the real tools) and open a pull request. Pull
-requests need two checks: **Test features** (all CI jobs on Windows and Linux, and on macOS in the merge queue) and
+requests need two checks: **Test features** (all CI jobs on Windows and Linux; macOS is tested on `main` after the merge) and
 **Changelog entry**, and are merged through a merge queue. Details and the manual checklist:
 [docs/testing.md](docs/testing.md). How it works and why:
 [docs/architecture.md](docs/architecture.md); extending it: [docs/adapters.md](docs/adapters.md).

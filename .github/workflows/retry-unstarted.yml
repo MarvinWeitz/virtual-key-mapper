@@ -1,6 +1,6 @@
 name: Retry unstarted jobs
 # GitHub sometimes finds no macOS runner and cancels the job without running a step. That turns the weekly
-# "Latest agents" run, or a "CLI checks" run started by hand to test macOS, red although nothing was tested
+# "Latest agents" run, or a "CLI checks" run on main or started by hand, red although nothing was tested
 # there. This runs such jobs once more. Runs in which every job started are left alone. Merge queue runs are
 # left alone too: the queue has already dropped the pull request, which must be queued again.
 on:

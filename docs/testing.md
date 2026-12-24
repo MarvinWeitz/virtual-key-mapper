@@ -4,22 +4,23 @@
 
 | Job | Systems | What it proves |
 | --- | --- | --- |
-| `test` | Windows, macOS (merge queue), Linux; Python 3.11 to 3.14 (macOS: 3.11 and 3.13) | The Python suite with fakes: sign-in, renewal, label definitions, resolution and formats, tool setup, shells generation. |
-| `live` | Windows, macOS (merge queue), Linux | The real agents (Claude Code, Codex, OpenCode, pinned in `ci/agents`) against a local fake gateway: credentials renew through the CLI, requests carry the labels' headers, folders with a missing required label send nothing, a label check that fails or takes too long blocks the prompt, and a repository's settings cannot redirect the credential. The shell hooks run in bash, zsh, fish (not Windows) and PowerShell. |
-| `vault` | Windows, macOS (merge queue), Linux | The real OS vault (Credential Manager, Keychain, Secret Service): sign-in, renewal by a second process, logout, sessions split across vault entries. |
+| `test` | Windows, macOS (on `main`), Linux; Python 3.11 to 3.14 (macOS: 3.11 and 3.13) | The Python suite with fakes: sign-in, renewal, label definitions, resolution and formats, tool setup, shells generation. |
+| `live` | Windows, macOS (on `main`), Linux | The real agents (Claude Code, Codex, OpenCode, pinned in `ci/agents`) against a local fake gateway: credentials renew through the CLI, requests carry the labels' headers, folders with a missing required label send nothing, a label check that fails or takes too long blocks the prompt, and a repository's settings cannot redirect the credential. The shell hooks run in bash, zsh, fish (not Windows) and PowerShell. |
+| `vault` | Windows, macOS (on `main`), Linux | The real OS vault (Credential Manager, Keychain, Secret Service): sign-in, renewal by a second process, logout, sessions split across vault entries. |
 | `devcontainer` | Linux | A real dev container: the host signs in with its OS vault and answers through the companion extension's handler; inside, the main extension's relay, a forwarded profile created from the host's, and Codex and Claude Code using the relayed credential with the folder's labels; the host profile's own label definitions are copied into the container profile. No refresh token reaches the container. |
-| `vscode-extension` | Windows, macOS (merge queue), Linux | Both extensions' unit tests, a real VS Code extension host with a fake CLI and gateway, and the relay against the real CLI (Linux, macOS). VSIX packages are built on Linux. |
+| `vscode-extension` | Windows, macOS (on `main`), Linux | Both extensions' unit tests, a real VS Code extension host with a fake CLI and gateway, and the relay against the real CLI (Linux, macOS). VSIX packages are built on Linux. |
 | `latest-agents` (weekly) | Windows, macOS, Linux | The `live` tests with the newest agent releases, to catch vendor changes before bumping `ci/agents`. |
 
-macOS runners are scarce, so the macOS jobs run once per change: in the merge queue, and when "CLI checks" is
-run by hand (Actions tab, Run workflow). Pull requests and pushes to `main` test Linux and Windows only. A
-commit that reaches `main` through the queue has passed on macOS; the **Tested on macOS** check records it,
-and the Release workflow requires it. Without a merge queue, as on a fork, run "CLI checks" by hand on the
-branch or on `main` to test macOS.
+macOS runners are scarce: a macOS job can wait for hours. So the macOS jobs run once per change, on `main`
+after the merge, and when "CLI checks" is run by hand (Actions tab, Run workflow). Pull requests and the merge
+queue test Linux and Windows only, so a missing macOS machine never holds up a merge. The **Tested on macOS**
+check records the macOS pass, and the Release workflow requires it on the commit it releases. A change that
+breaks only macOS shows up on `main` after the merge: fix it before the next release. To test macOS before
+merging, run "CLI checks" by hand on the branch.
 
 GitHub sometimes cancels a macOS job because it finds no runner for it. The `retry-unstarted` workflow runs such
-jobs again, once, for `latest-agents` and for "CLI checks" runs outside the merge queue. When it happens in the
-merge queue, the queue drops the pull request: add it to the queue again.
+jobs again, once, for `latest-agents` and for "CLI checks" outside the merge queue. If that fails too, use
+"Re-run failed jobs" later.
 
 `VKM_REQUIRE` lists what a job must have (`claude`, `codex`, `opencode`, `bash`, `zsh`,
 `fish`, `pwsh`, `vault`, `devcontainer`, `relay`). Locally a missing tool skips its tests; in CI it fails.
