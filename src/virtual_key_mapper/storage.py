@@ -6,9 +6,6 @@ import re
 import uuid
 from typing import Protocol
 
-import keyring
-from keyring.errors import KeyringError, PasswordDeleteError
-
 from .errors import CredentialError
 
 
@@ -37,6 +34,11 @@ class NativeKeyring:
     }
 
     def __init__(self) -> None:
+        # Imported on first use: loading it slows down every hook call, and most of them need no vault.
+        import keyring
+        from keyring.errors import KeyringError, PasswordDeleteError
+
+        self._delete_error = PasswordDeleteError
         self._backend_errors = (KeyringError, OSError, ValueError)
         if os.name == "nt":
             from keyring.backends.Windows import pywintypes
@@ -150,7 +152,7 @@ class NativeKeyring:
     def _remove(self, service: str, account: str) -> None:
         try:
             self.backend.delete_password(service, account)
-        except PasswordDeleteError:
+        except self._delete_error:
             raise CredentialError("Cannot delete the stored credential; retry logout.") from None
         except self._backend_errors:
             raise CredentialError("Cannot access the OS credential vault; retry logout.") from None

@@ -146,7 +146,7 @@ class NativeToolCase(unittest.TestCase):
 
     def stub_context(self) -> IntegrationContext:
         return IntegrationContext(
-            self.profile, gateway_for(self.profile), "unused", self.home, cli=(sys.executable, str(self.stub), sys.executable, "-I", "-m", "virtual_key_mapper"),
+            self.profile, gateway_for(self.profile), "unused", self.home, cli=(sys.executable, str(self.stub), sys.executable, "-E", "-P", "-m", "virtual_key_mapper"),
         )
 
     def run_tool(self, argv, directory, environment=None):

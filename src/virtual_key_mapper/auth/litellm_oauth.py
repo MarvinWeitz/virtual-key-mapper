@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ..errors import CredentialError
 from ..profiles import Profile, gateway_origin
-from ..transport import JsonTransport, printable
+from ..transport import OAUTH_DESCRIPTION_CHARS, OAUTH_ERRORS, JsonTransport, printable
 
 
 def team_id(profile: Profile) -> str:
@@ -69,6 +69,14 @@ class Discovery:
 
 class IdentityChanged(CredentialError):
     """A renewal returned a grant for another employee or team; the session must not be used any more."""
+
+
+class UnusableRenewal(CredentialError):
+    """A renewal answered with a new refresh token but no usable credential; only the new refresh token still works."""
+
+    def __init__(self, message: str, refresh_token: str) -> None:
+        super().__init__(message)
+        self.refresh_token = refresh_token
 
 
 _SESSION_FIELDS = (
@@ -190,6 +198,15 @@ def _require_gateway_url(value: str, profile: Profile) -> None:
         raise CredentialError("Gateway endpoint is outside the trusted gateway origin.")
 
 
+def _denial(query: dict[str, list[str]]) -> str:
+    """Why the browser sign-in failed: the registered OAuth error and its sanitized description, if any."""
+    code = query["error"][0]
+    if code not in OAUTH_ERRORS:
+        return "Authorization was denied in the browser."
+    description = printable(query.get("error_description", [""])[0], OAUTH_DESCRIPTION_CHARS).strip()
+    return f"Authorization was denied in the browser ({code}{': ' + description if description else ''})."
+
+
 class LoopbackCallback:
     """Receive one state-verified OAuth response on an ephemeral IPv4 loopback listener."""
 
@@ -227,7 +244,7 @@ class LoopbackCallback:
                     self.send_error(400, "Invalid callback")
                     return
                 if "error" in query:
-                    owner.result = CredentialError("Authorization was denied in the browser.")
+                    owner.result = CredentialError(_denial(query))
                 elif len(query.get("code", [])) == 1 and query["code"][0]:
                     owner.result = query["code"][0]
                 else:
@@ -358,8 +375,8 @@ class LiteLLMClient:
         """Rotate the refresh grant at the endpoint stored at login; never rediscover or follow redirects.
 
         Raise GatewayError for transport/HTTP failures (see GatewayError.retryable), CredentialError
-        for an unusable response and IdentityChanged for a changed employee/team, after revoking that
-        unexpected grant.
+        for an unusable response (UnusableRenewal when it still rotated the refresh token) and
+        IdentityChanged for a changed employee/team, after revoking that unexpected grant.
         """
         response = self.transport.request(
             "POST",
@@ -372,7 +389,14 @@ class LiteLLMClient:
             },
             form=True,
         )
-        renewed = Session.from_response(response, self.profile, session.client_id, session)
+        try:
+            renewed = Session.from_response(response, self.profile, session.client_id, session)
+        except CredentialError as error:
+            try:
+                rotated = required_text(response, "refresh_token")
+            except CredentialError:
+                raise error from None
+            raise UnusableRenewal(str(error), rotated) from None
         try:
             renewed.check_binding(self.profile)
             if renewed.user_id != session.user_id:

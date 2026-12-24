@@ -17,7 +17,7 @@ class StorageTests(unittest.TestCase):
         self.backend.get_password = Mock(side_effect=lambda service, account: self.entries.get(service))
         self.backend.set_password = Mock(side_effect=self.write)
         self.backend.delete_password = Mock(side_effect=self.remove)
-        with patch("virtual_key_mapper.storage.keyring.get_keyring", return_value=self.backend):
+        with patch("keyring.get_keyring", return_value=self.backend):
             self.store = NativeKeyring()
 
     def write(self, service, account, raw):

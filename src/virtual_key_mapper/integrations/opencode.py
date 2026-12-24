@@ -38,9 +38,15 @@ let token = null;
 function cli(args) {
   return new Promise((resolve, reject) => {
     execFile(SETTINGS.cli[0], [...SETTINGS.cli.slice(1), ...args], { windowsHide: true, maxBuffer: 1 << 20 },
-      (error, stdout, stderr) => error
-        ? reject(new Error(String(stderr || error.message).replace(/^Error: /, "").trim()))
-        : resolve(JSON.parse(stdout)));
+      (error, stdout, stderr) => {
+        if (error) return reject(new Error(String(stderr || error.message).replace(/^Error: /, "").trim()));
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          // Without the output, which may hold a credential.
+          reject(new Error(`vkm: cannot read the answer of 'vkm ${args[0]}'. Nothing was sent.`));
+        }
+      });
   });
 }
 
@@ -48,7 +54,11 @@ async function credential() {
   const now = Date.now() / 1000;
   const until = token && Math.min(token.fetched + 240, token.expires_at === null ? Infinity : token.expires_at - 60);
   if (!token || now >= until) {
-    token = { ...(await cli(["token", "--json", "--profile", SETTINGS.profile])), fetched: now };
+    const answer = await cli(["token", "--json", "--profile", SETTINGS.profile]);
+    if (typeof answer?.access_token !== "string" || !answer.access_token) {
+      throw new Error("vkm: 'vkm token' returned no credential. Nothing was sent.");
+    }
+    token = { ...answer, fetched: now };
   }
   return token.access_token;
 }

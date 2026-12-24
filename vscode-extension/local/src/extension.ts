@@ -16,7 +16,10 @@ function localCommand(): string[] {
   return Array.isArray(command) && command.length ? command : ["vkm"];
 }
 
-function runner(timeout = 60000): Run {
+/** Longer than one renewal can take (docs/architecture.md, "Renewal"), shorter than the relay's client waits. */
+const TIMEOUT_MS = 110000;
+
+function runner(timeout = TIMEOUT_MS): Run {
   const command = localCommand();
   return (args) => new Promise((resolve, reject) => {
     execFile(command[0], [...command.slice(1), ...args], { windowsHide: true, maxBuffer: 4 << 20, timeout }, (error, stdout, stderr) => {
