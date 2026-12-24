@@ -160,6 +160,16 @@ def find_checkout(
     return Checkout(Path(toplevel.stdout.strip()), *identities)
 
 
+def checkout_roots(directory: Path) -> tuple[Path, ...]:
+    """The root of the working tree containing ``directory`` and, in a linked worktree, the main checkout's root."""
+    result = _git(directory, "rev-parse", "--show-toplevel", "--git-common-dir")
+    lines = result.stdout.splitlines() if result is not None and result.returncode == 0 else []
+    if len(lines) != 2:
+        return ()
+    root, common = Path(lines[0]), (directory / lines[1]).resolve()
+    return (root, common.parent) if common.name == ".git" and common.parent != root.resolve() else (root,)
+
+
 class RepositoryStore:
     """Per-developer label bindings keyed by gateway and normalized repository identity (version 2)."""
 

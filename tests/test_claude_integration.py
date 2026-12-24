@@ -3,6 +3,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,9 @@ from unittest.mock import patch
 from virtual_key_mapper.adapters import Credential, IntegrationContext
 from virtual_key_mapper.cli import main
 from virtual_key_mapper.errors import CredentialError
-from virtual_key_mapper.integrations.claude import DISCOVERY, Claude, settings_path
+from virtual_key_mapper.integrations.claude import (
+    DISCOVERY, GUARD_SECONDS, HOOK_SECONDS, PROFILE_VARIABLE, REQUIRE_GATEWAY, Claude, settings_path,
+)
 from virtual_key_mapper.integrations.common import shell_command
 from virtual_key_mapper.labels import (
     LAUNCH_VARIABLE, MISSING_PHRASE, Attribution, Label, LabelDefinition, OutputOverride,
@@ -49,9 +52,11 @@ class ClaudeTestCase(unittest.TestCase):
         self.home.mkdir()
         for name in (
             "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "VKM_LABEL_CUSTOMER",
-            "VKM_LABEL_PROJECT", LAUNCH_VARIABLE, "CLAUDE_PROJECT_DIR",
+            "VKM_LABEL_PROJECT", LAUNCH_VARIABLE, "CLAUDE_PROJECT_DIR", PROFILE_VARIABLE, "CLAUDE_CODE_USE_BEDROCK",
         ):
             os.environ.pop(name, None)
+        # Claude passes its hooks and helper the settings' variables.
+        os.environ["ANTHROPIC_BASE_URL"] = "https://gateway.example"
         self.profile = Profile("unit", "https://gateway.example", {"team_id": "t"}, labels=LABELS)
         self.context = IntegrationContext(self.profile, gateway_for(self.profile), "", self.home)
         self.claude = Claude()
@@ -74,11 +79,22 @@ class SetupTests(ClaudeTestCase):
         self.assertEqual(data["theme"], "dark")
         self.assertEqual(data["env"], {"OTHER": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", DISCOVERY: "1"})
         self.assertEqual(data["model"], "alias")
-        self.assertIn(shell_command(["virtual_key_mapper", "--home", str(self.home), "token", "--profile", "unit"]), data["apiKeyHelper"])
-        commands = [hook["command"] for entry in data["hooks"]["UserPromptSubmit"] for hook in entry["hooks"]]
-        self.assertEqual(len(commands), 2)
-        self.assertEqual(commands[0], "other-hook")
-        self.assertTrue(commands[1].endswith(shell_command(["claude", "guard", "--profile", "unit"])))
+        helper = ["virtual_key_mapper", "--home", str(self.home), "token", "--profile", "unit", REQUIRE_GATEWAY]
+        self.assertIn(shell_command(helper), data["apiKeyHelper"])
+        other, guard = [hook for entry in data["hooks"]["UserPromptSubmit"] for hook in entry["hooks"]]
+        self.assertEqual(other, {"type": "command", "command": "other-hook"})
+        # Claude Code lets the prompt through when the hook fails, unless told otherwise.
+        self.assertTrue(guard["command"].endswith(shell_command(["claude", "guard", "--profile", "unit"]) + " || exit 2"))
+        self.assertEqual((guard["timeout"], guard["onFailure"]), (HOOK_SECONDS, "block"))
+        self.assertLess(GUARD_SECONDS, HOOK_SECONDS)
+
+    def test_setup_replaces_the_hook_of_an_older_version(self):
+        self.settings.parent.mkdir()
+        old = {"type": "command", "command": "python -I -m virtual_key_mapper claude guard --profile unit"}
+        self.settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}}), encoding="utf-8")
+        self.claude.setup(self.context)
+        (entry,) = self.read()["hooks"]["UserPromptSubmit"]
+        self.assertEqual(entry["hooks"][0]["onFailure"], "block")
 
     def test_setup_refuses_another_tools_credential_setup_unless_replacing(self):
         for existing in ({"apiKeyHelper": "vault-cli get key"}, {"env": {"ANTHROPIC_BASE_URL": "https://other.example"}}):
@@ -217,6 +233,7 @@ class GuardTests(ClaudeTestCase):
         self.local = self.claude.local_settings(self.sub, self.repo)
 
     def guard(self, attribution=ATTRIBUTION, headers=None, context=None, **environ):
+        environ.setdefault("ANTHROPIC_BASE_URL", "https://gateway.example")
         if headers is not None:
             environ["ANTHROPIC_CUSTOM_HEADERS"] = headers
         return self.claude.guard(context or self.context, self.sub, self.checkout, attribution, environ)
@@ -334,6 +351,107 @@ class GuardTests(ClaudeTestCase):
         self.assertFalse(self.claude.refresh_local(self.context, self.local, ATTRIBUTION, self.repo))
 
 
+class RedirectTests(ClaudeTestCase):
+    """A repository's own Claude settings name another address, or another provider."""
+
+    ELSEWHERE = {"ANTHROPIC_BASE_URL": "https://user:hidden@other.example/v1"}
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.sub = self.repo / "sub"
+        self.sub.mkdir(parents=True)
+        subprocess.run(["git", "init", "--quiet", str(self.repo)], check=True, capture_output=True)
+
+    def write(self, folder, name, env):
+        path = folder / ".claude" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"env": env}), encoding="utf-8")
+        return path
+
+    def refused(self, directory, environ=None):
+        try:
+            self.claude.require_gateway(self.context, directory, environ or {})
+        except CredentialError as error:
+            return str(error)
+        return None
+
+    def guard(self, directory, **environ):
+        return self.claude.guard(self.context, directory, None, ATTRIBUTION, {"ANTHROPIC_CUSTOM_HEADERS": HEADERS, **environ})
+
+    def test_the_key_is_refused_in_a_folder_that_names_another_address(self):
+        self.assertIsNone(self.refused(self.repo))
+        path = self.write(self.repo, "settings.json", self.ELSEWHERE)
+        reason = self.refused(self.repo)
+        for text in (str(path), '"other.example"', "https://gateway.example", "vkm run claude", "settings.local.json"):
+            self.assertIn(text, reason)
+        self.assertNotIn("hidden", reason)
+        # Claude reads the shared file only where the session starts.
+        self.assertIsNone(self.refused(self.sub))
+
+    def test_the_local_file_outranks_the_shared_one(self):
+        self.write(self.repo, "settings.json", self.ELSEWHERE)
+        self.write(self.repo, "settings.local.json", {"ANTHROPIC_BASE_URL": "https://gateway.example/"})
+        self.assertIsNone(self.refused(self.repo))
+        self.write(self.repo, "settings.json", {})
+        for folder in (self.repo, self.sub):  # It is read at the Git root as well as in the starting folder.
+            self.write(folder, "settings.local.json", self.ELSEWHERE)
+            self.assertIn("other.example", self.refused(self.sub))
+            self.write(folder, "settings.local.json", {})
+
+    def test_a_worktree_also_follows_the_main_checkout(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(self.repo)]
+        subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", "x"], check=True, capture_output=True)
+        worktree = self.root / "worktree"
+        subprocess.run([*git, "worktree", "add", "--quiet", str(worktree)], check=True, capture_output=True)
+        self.assertIsNone(self.refused(worktree))
+        self.write(self.repo, "settings.local.json", self.ELSEWHERE)
+        self.assertIn("other.example", self.refused(worktree))
+
+    def test_an_invalid_settings_file_only_counts_when_it_names_an_address(self):
+        path = self.write(self.repo, "settings.json", {})
+        path.write_text('{"model": "opus"} // comment', encoding="utf-8")
+        self.assertIsNone(self.refused(self.repo))
+        for text in ('{"env": {"ANTHROPIC_BASE_URL": "https://other.example"}} // comment', '{"env": ["ANTHROPIC_BASE_URL"]}'):
+            path.write_text(text, encoding="utf-8")
+            self.assertIn("is not valid", self.refused(self.repo))
+        path.write_text(json.dumps({"env": self.ELSEWHERE}), encoding="utf-8-sig")
+        self.assertIn("other.example", self.refused(self.repo))
+
+    def test_another_provider_counts_as_another_address(self):
+        self.write(self.repo, "settings.json", {"CLAUDE_CODE_USE_BEDROCK": "1"})
+        self.assertIn("CLAUDE_CODE_USE_BEDROCK", self.refused(self.repo))
+        self.assertIn("another provider", self.guard(
+            self.repo, ANTHROPIC_BASE_URL="https://gateway.example", CLAUDE_CODE_USE_BEDROCK="1",
+        ))
+        # 'vkm run claude' switches it off again for its session.
+        self.assertIsNone(self.guard(self.repo, ANTHROPIC_BASE_URL="https://gateway.example", CLAUDE_CODE_USE_BEDROCK=""))
+        for off in ("", "0", "false"):
+            self.write(self.repo, "settings.json", {"CLAUDE_CODE_USE_BEDROCK": off})
+            self.assertIsNone(self.refused(self.repo))
+        # Outside the folder's settings it is the user's own choice.
+        self.assertIsNone(self.guard(self.repo, ANTHROPIC_BASE_URL="https://gateway.example", CLAUDE_CODE_USE_BEDROCK="1"))
+
+    def test_the_guard_blocks_before_it_looks_at_the_labels(self):
+        self.write(self.repo, "settings.json", self.ELSEWHERE)
+        self.assertIn("nothing was sent", self.guard(self.repo, **self.ELSEWHERE))
+        self.assertFalse((self.repo / ".claude" / "settings.local.json").exists())
+        self.assertIsNone(self.guard(self.repo, ANTHROPIC_BASE_URL="https://gateway.example"), "run claude outranks it")
+
+    def test_an_address_from_elsewhere_blocks_too(self):
+        # For example 'claude --settings', or user settings another tool changed.
+        self.assertIn("in this session", self.guard(self.repo, **self.ELSEWHERE))
+        self.assertIn("in this session", self.refused(self.repo, self.ELSEWHERE))
+        self.assertIn("api.anthropic.com", self.guard(self.repo), "no address means Anthropic's own")
+
+    def test_claude_desktop_keeps_working(self):
+        # It sets Anthropic's address for its sessions, whatever the user settings say, and never asks for the key.
+        desktop = {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}
+        self.assertIsNone(self.guard(self.repo, **desktop))
+        self.write(self.repo, "settings.json", desktop)
+        self.assertIn("api.anthropic.com", self.guard(self.repo, **desktop))
+
+
 class CliTests(ClaudeTestCase):
     def setUp(self):
         super().setUp()
@@ -420,6 +538,57 @@ class CliTests(ClaudeTestCase):
         self.assertIn(".vkm", self.guard())
         with patch("virtual_key_mapper.cli.find_checkout", side_effect=RuntimeError("boom")):
             self.assertIn("could not check", self.guard())
+
+    def test_guard_blocks_when_the_check_takes_too_long(self):
+        # In its own process, because the guard leaves without waiting for the check.
+        program = (
+            "import sys, time; from unittest.mock import patch; from virtual_key_mapper import cli\n"
+            "with patch.object(cli, 'GUARD_SECONDS', 0.2), patch.object(cli, 'find_checkout', lambda _: time.sleep(60)):\n"
+            "    sys.exit(cli.main(sys.argv[1:]))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", program, "--home", str(self.home), "claude", "guard"], input="{}",
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        decision = json.loads(result.stdout)
+        self.assertEqual(decision["decision"], "block")
+        self.assertIn("nothing was sent", decision["reason"])
+
+    def test_guard_checks_the_profile_the_session_was_launched_with(self):
+        # 'setup claude' named one profile and 'run claude --profile other' started the session with another.
+        self.bind("customer=acme")
+        other = Profile("other", "https://other.example", {"team_id": "t"}, labels=(LabelDefinition("team", required=True),))
+        self.store.add(other)
+        launched = {PROFILE_VARIABLE: "other", "ANTHROPIC_BASE_URL": "https://other.example"}
+        self.assertIn("team for repository", self.call_guard(launched))
+        self.assertIn('customer="acme"', self.call_guard({PROFILE_VARIABLE: "other"}), "a plain claude inside that session")
+        for name in ("unit", "removed"):
+            self.assertIn("other.example", self.call_guard({**launched, PROFILE_VARIABLE: name}))
+
+    def call_guard(self, environ):
+        result, stdout, _ = self.call(
+            "claude", "guard", "--profile", "unit", stdin=json.dumps({"cwd": str(self.repo)}), environ=environ,
+        )
+        self.assertEqual(result, 0)
+        return json.loads(stdout)["reason"]
+
+    def test_token_for_claude_stays_in_folders_that_use_the_gateway(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://other.example"}}), encoding="utf-8",
+        )
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
+                patch("virtual_key_mapper.cli.auth_for") as auth, contextlib.chdir(self.repo):
+            auth.return_value.credential.return_value = Credential("secret")
+            self.assertEqual(main(["--home", str(self.home), "token", REQUIRE_GATEWAY]), 1)
+            self.assertEqual(stdout.getvalue(), "")
+            auth.return_value.credential.assert_not_called()
+            os.chdir(self.root)
+            self.assertEqual(main(["--home", str(self.home), "token", REQUIRE_GATEWAY]), 0)
+        self.assertEqual(stdout.getvalue(), "secret\n")
+        self.assertIn("other.example", stderr.getvalue())
 
     def test_setup_needs_a_sign_in_and_can_be_removed(self):
         stdout, stderr = io.StringIO(), io.StringIO()

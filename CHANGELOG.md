@@ -10,6 +10,14 @@ the date.
 - Security, Windows: vkm no longer runs a `git.exe`, `ssh.exe` or tool that lies in the folder you
   are in. Windows looks there before `PATH`, so a repository with its own `git.exe` could have run
   it as soon as you entered the folder with the shell hook.
+- Claude Code no longer sends a prompt without its labels when vkm's label check is slow, crashes or
+  cannot start (for example after the Python that vkm was installed with is gone): the prompt is
+  blocked. Run `vkm setup claude` again to get this. A check that takes too long to be stopped by
+  vkm itself needs Claude Code 2.1.295 or newer.
+- A repository can no longer send your gateway key to another server. When a repository's Claude
+  settings name another address or provider, vkm gives Claude Code no key there and blocks the
+  prompt with a message that names the file. `vkm run claude` uses your gateway in such a repository.
+  Run `vkm setup claude` again to get this too.
 - New agent skill `vkm-setup`: a coding agent can now set up vkm for you. It checks the
   installation, adds your gateway profile, has you sign in, connects Claude Code, Codex, OpenCode
   or other tools through the local proxy, and assigns a repository's labels. Install it as the

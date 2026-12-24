@@ -291,7 +291,12 @@ VS Code extension) then lists the models your gateway offers you; `--model` only
 sessions start on. Before each prompt the hook
 resolves the labels, writes the resulting headers to the repository's `.claude/settings.local.json`
 (excluded from Git) and asks you once to send the prompt again; prompts are blocked while a
-required label has no value.
+required label has no value, and when the check fails or takes too long. On Windows the check needs
+Git Bash, which comes with Git for Windows.
+
+When a repository's own Claude settings send requests to another address or provider, vkm gives
+Claude Code no key there and blocks the prompt. `vkm run claude` uses your gateway anyway.
+
 For the VS Code extension also set `"claudeCode.disableLoginPrompt": true` in your VS Code
 user settings. `--remove` undoes exactly what setup wrote.
 
