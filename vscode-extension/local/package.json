@@ -55,12 +55,17 @@
         "command": "vkm.local.signIn",
         "title": "Sign in on this computer",
         "category": "Virtual Key Mapper"
+      },
+      {
+        "command": "vkm.local.remotes",
+        "title": "Choose remote windows that may use this sign-in",
+        "category": "Virtual Key Mapper"
       }
     ]
   },
   "scripts": {
     "compile": "node ../node_modules/typescript/bin/tsc -p .",
     "test": "node ../node_modules/typescript/bin/tsc -p . && node --test \"out/test/*.test.js\"",
-    "package": "node ../node_modules/typescript/bin/tsc -p . && node ../node_modules/@vscode/vsce/vsce package --no-dependencies --out vkm-host.vsix"
+    "package": "node ../node_modules/typescript/bin/tsc -p . && node -e \"require('node:fs').copyFileSync('../../CHANGELOG.md', 'CHANGELOG.md')\" && node ../node_modules/@vscode/vsce/vsce package --no-dependencies --out vkm-host.vsix"
   }
 }

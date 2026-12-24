@@ -6,6 +6,7 @@ import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { runner } from "../src/cli";
 import { GatewayError } from "../src/gateway";
 
 type Listener = (value: any) => unknown;
@@ -21,7 +22,7 @@ function fakeVscode(
   };
   const api = {
     warnings: [] as Array<{ message: string; actions: string[] }>,
-    terminals: [] as Array<{ name: string; shellArgs: string[] }>,
+    terminals: [] as Array<{ name: string; shellArgs: string[]; cwd?: string }>,
     /** The items of each quick pick shown; none is picked. */
     picks: [] as Array<Array<{ label: string; description: string; detail: string }>>,
     status: {} as { text?: string; tooltip?: string; backgroundColor?: unknown },
@@ -40,13 +41,16 @@ function fakeVscode(
       }
     },
     ThemeColor: class {},
+    LanguageModelTextPart: class {
+      constructor(readonly value: string) {}
+    },
     StatusBarAlignment: { Right: 2 },
     env: { remoteName },
     window: {
       createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
       createStatusBarItem: () => Object.assign(api.status, { show() {}, dispose() {} }),
-      createTerminal: (options: { name: string; shellArgs: string[] }) => {
-        const terminal = { name: options.name, shellArgs: options.shellArgs, show() {} };
+      createTerminal: (options: { name: string; shellArgs: string[]; cwd?: string }) => {
+        const terminal = { name: options.name, shellArgs: options.shellArgs, cwd: options.cwd, show() {} };
         api.terminals.push(terminal);
         return terminal;
       },
@@ -121,6 +125,7 @@ test("closing the sign-in terminal lists the models again", () => {
   api.provider.onDidChangeLanguageModelChatInformation(() => (changes += 1));
   api.commands["vkm.signIn"]();
   assert.deepEqual(api.terminals.map((terminal) => terminal.name), ["vkm login"]);
+  assert.equal(api.terminals[0].cwd, os.homedir(), "not in the workspace, where a file could replace the CLI");
   api.fire("closeTerminal", { name: "some other terminal" });
   assert.equal(changes, 0);
   api.fire("closeTerminal", api.terminals[0]);
@@ -270,6 +275,60 @@ test("label values, names, missing keys and messages cannot inject icons into th
     assert.deepEqual(api.picks[0].map(({ label, description, detail }) => [label, description, detail]),
       [["\\$(repo)", "\\$(check) Acme · missing \\$(key)", "Assign labels: Set \\$(key) first."]]);
   } finally {
+    context.subscriptions.forEach((item) => item.dispose());
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the CLI starts in the home folder, and only errors that name 'vkm login' offer a sign-in", async () => {
+  const print = runner([process.execPath, "-e", "console.log(process.cwd())"]);
+  assert.equal(fs.realpathSync((await print([])).trim()), fs.realpathSync(os.homedir()));
+  const failing = (message: string) => runner([process.execPath, "-e", `console.error(${JSON.stringify(`Error: ${message}`)}); process.exit(1)`])([])
+    .then(() => assert.fail(), (error) => error.needsLogin);
+  assert.equal(await failing("Gateway returned HTTP 500. Check SSO configuration, membership and login."), false);
+  assert.equal(await failing("No login for 'work'; run 'vkm login --profile work'."), true);
+});
+
+test("after 'vkm profile use', key, gateway and labels change together and the models are listed again", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "vkm-ext-"));
+  const selected = path.join(directory, "default");
+  const script = path.join(directory, "cli.js");
+  fs.writeFileSync(selected, "a");
+  fs.writeFileSync(script, `const args = process.argv.slice(2);
+const profile = args[0] === "profile" ? args[2] : require("node:fs").readFileSync(${JSON.stringify(selected)}, "utf8");
+console.log(JSON.stringify(args[0] === "token" ? { access_token: "key-" + profile, expires_at: null, profile, user: null }
+  : args[0] === "profile" ? { name: profile, endpoints: { "openai-chat": "https://" + profile + ".example/v1/" } }
+  : { profile, labels: [], missing: [], ignored: [], repository: null, complete: true, headers: { "x-labels": profile }, message: null, notices: [] }));
+`);
+  const sent: string[][] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, options: { headers: Record<string, string> }) => {
+    sent.push([url, options.headers.Authorization, options.headers["x-labels"]]);
+    return url.endsWith("/models") ? Response.json({ data: [{ id: "m" }] }) : new Response("data: [DONE]\n\n");
+  }) as unknown as typeof fetch;
+  const { api, vscode } = fakeVscode(undefined, [process.execPath, script], {}, ["/w"]);
+  const context = activate(vscode);
+  const token = { isCancellationRequested: false, onCancellationRequested() {} };
+  const chat = () => api.provider.provideLanguageModelChatResponse({ id: "m" }, [], {}, { report() {} }, token);
+  try {
+    let changes = 0;
+    api.provider.onDidChangeLanguageModelChatInformation(() => (changes += 1));
+    assert.equal((await api.provider.provideLanguageModelChatInformation({ silent: false }, token)).length, 1);
+    await chat();
+    assert.equal(changes, 0);
+    // The key is cached longer than the labels, so for a while only one of them is the new profile's.
+    for (const expired of ["labels", "access"]) {
+      const next = expired === "labels" ? "b" : "a";
+      fs.writeFileSync(selected, next);
+      if (expired === "labels") api.provider.services.labels.clear();
+      else api.provider.services.access.invalidate();
+      await chat();
+      assert.deepEqual(sent.at(-1), [`https://${next}.example/v1/chat/completions`, `Bearer key-${next}`, next], expired);
+    }
+    assert.equal(changes, 1, "listed again for b; VS Code has not asked since");
+    assert.deepEqual(sent.filter(([url, key]) => url.includes("//a.") !== (key === "Bearer key-a")), []);
+  } finally {
+    globalThis.fetch = realFetch;
     context.subscriptions.forEach((item) => item.dispose());
     fs.rmSync(directory, { recursive: true, force: true });
   }

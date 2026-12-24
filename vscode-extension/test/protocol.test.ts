@@ -93,3 +93,25 @@ test("images count as a fixed amount, not as the length of their base64 data", (
   const screenshot = { role: Role.User, content: [text("what is this"), { mimeType: "image/png", data: new Uint8Array(400 * 1024) }] };
   assert.equal(estimateTokens(screenshot), estimateTokens(question) + IMAGE_TOKENS);
 });
+
+test("images in tool results follow in one user message after the last tool result", () => {
+  const image = { mimeType: "image/png", data: new Uint8Array([1, 2, 3]) };
+  const conversation = [
+    { role: Role.Assistant, content: [{ callId: "a", name: "shot", input: {} }, { callId: "b", name: "shot", input: {} }] },
+    { role: Role.User, content: [{ callId: "a", content: [text("first"), image] }] },
+    { role: Role.User, content: [{ callId: "b", content: [image] }] },
+    { role: Role.User, content: [text("Compare them")] },
+  ];
+  const messages = toOpenAIMessages(conversation);
+  assert.deepEqual(messages.map((message) => message.role), ["assistant", "tool", "tool", "user", "user"]);
+  assert.match(messages[1].content as string, /^first\n\[The images of this result follow/);
+  assert.equal((messages[3].content as unknown[]).length, 3);
+  assert.deepEqual((messages[3].content as unknown[])[1], { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } });
+  assert.equal(toOpenAIMessages(conversation.slice(0, 3)).at(-1)?.role, "user", "also at the end of the conversation");
+  const without = toOpenAIMessages(conversation, false);
+  assert.deepEqual(without.map((message) => message.role), ["assistant", "tool", "tool", "user"]);
+  assert.match(without[2].content as string, /images\. They were left out/);
+  const result = (content: unknown[]) => ({ role: Role.User, content: [{ callId: "a", content }] });
+  const large = { mimeType: "image/png", data: new Uint8Array(400 * 1024) };
+  assert.equal(estimateTokens(result([text("x"), large])), estimateTokens(result([text("x")])) + IMAGE_TOKENS);
+});

@@ -2,10 +2,11 @@
 
 import json
 import os
+import stat
 import time
 import tomllib
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 from .errors import CredentialError
 from .labels import (
@@ -24,8 +25,8 @@ _FILE_HEADER = "# Labels for AI tool requests in this folder and below (vkm).\n"
 # Committed per-repository or per-folder file
 
 
-def find_label_file(directory: Path, home: Path | None = None) -> Path | None:
-    """Return the nearest .vkm in ``directory`` or a parent.
+def label_files(directory: Path, home: Path | None = None) -> Iterator[Path]:
+    """The .vkm files in ``directory`` and its parents, nearest first.
 
     Inside the home directory the search stops below it: the home directory itself and folders
     above it (often shared, like C:\\Users or /home) never assign labels.
@@ -33,11 +34,31 @@ def find_label_file(directory: Path, home: Path | None = None) -> Path | None:
     home = (home or Path.home()).resolve()
     for folder in (directory, *directory.parents):
         if folder == home:
-            return None
+            return
         candidate = folder / LABEL_FILE
         if candidate.is_file():
-            return candidate
-    return None
+            yield candidate
+
+
+def find_label_file(directory: Path, home: Path | None = None, root: Path | None = None) -> Path | None:
+    """Return the nearest .vkm that counts for ``directory``; ``root`` is its checkout, if any."""
+    return next((path for path in label_files(directory, home) if not anyones_file(path, root)), None)
+
+
+def anyones_file(path: Path, root: Path | None) -> bool:
+    """Whether a .vkm above the checkout may be another user's: in a folder anyone can write to, such as /tmp, and not yours.
+
+    Not checked on Windows, where Python cannot tell who may write to a folder.
+    """
+    if not hasattr(os, "getuid"):
+        return False
+    folder = path.parent
+    if root is not None and root.resolve() in (folder, *folder.parents):
+        return False
+    try:
+        return bool(folder.stat().st_mode & stat.S_IWOTH) and path.lstat().st_uid not in (os.getuid(), 0)
+    except OSError:
+        return True
 
 
 def read_label_file(path: Path) -> dict[str, str]:
@@ -65,8 +86,13 @@ def read_label_file(path: Path) -> dict[str, str]:
     return dict(data["labels"])
 
 
-def write_label_file(directory: Path, labels: Mapping[str, str], home: Path | None = None) -> Path:
-    """Merge ``labels`` into ``directory``/.vkm and rewrite it; "" writes an explicit "no value here"."""
+def write_label_file(
+    directory: Path, labels: Mapping[str, str], home: Path | None = None, *, replace: bool = False,
+) -> Path:
+    """Merge ``labels`` into ``directory``/.vkm and rewrite it; "" writes an explicit "no value here".
+
+    A different value for a key the file has needs ``replace``: the file is a decision of the whole team.
+    """
     path = directory / LABEL_FILE
     home = (home or Path.home()).resolve()
     if directory.resolve() in (home, *home.parents):
@@ -75,6 +101,12 @@ def write_label_file(directory: Path, labels: Mapping[str, str], home: Path | No
             "Run 'repo bind --shared' in a project folder, or a folder below home such as ~/src/acme."
         )
     merged = read_label_file(path) if path.is_file() else {}
+    changed = [key for key, value in labels.items() if merged.get(key, value) != value]
+    if changed and not replace:
+        raise CredentialError(
+            f"{path} already has a different value for: {', '.join(changed)}. "
+            "Use 'repo bind --shared --replace --label KEY=VALUE' to change it for everyone."
+        )
     for key, value in labels.items():
         validate_key(key)
         merged[key] = validate_value(value, key) if value else ""
@@ -82,7 +114,9 @@ def write_label_file(directory: Path, labels: Mapping[str, str], home: Path | No
     if len(content.encode()) > _MAX_FILE_BYTES:
         raise CredentialError(f"{path} would exceed {_MAX_FILE_BYTES} bytes.")
     try:
-        atomic_write_text(path, content)
+        # Others who use this checkout must be able to read the file; vkm up to 0.1.2 wrote it readable only by its author.
+        mode = path.stat().st_mode & 0o777 if path.is_file() else 0
+        atomic_write_text(path, content, permissions=mode if mode & 0o044 else None, shared=True)
     except OSError:
         raise CredentialError(f"Cannot write {path}.") from None
     return path
@@ -150,17 +184,21 @@ def resolve_labels(
     for identity in identities:
         for key, value in bindings.get(profile.gateway, identity).items():
             entries.append((key, value, "local", f"repo bind for {identity}"))
-    path = find_label_file(directory, home)
-    if path is not None:
+    skipped = []
+    for path in label_files(directory, home):
+        if anyones_file(path, checkout.root if checkout is not None else None):
+            skipped.append(Ignored(LABEL_FILE, None, "file", str(path), "not yours, in a folder anyone can write to"))
+            continue
         for key, value in read_label_file(path).items():
             entries.append((key, value or None, "file", str(path)))
+        break
     rules = config.rules
     if isinstance(rules, Rules):
         for key, (value, pattern, identity) in rules.match(identities).items():
             entries.append((key, value, "rules", f"rule {pattern} matched {identity}"))
 
     chosen: dict[str, Label] = {}
-    ignored = []
+    ignored: list[Ignored] = skipped
     for key, value, source, detail in entries:
         definition = known.get(key)
         if definition is None or source not in definition.sources:

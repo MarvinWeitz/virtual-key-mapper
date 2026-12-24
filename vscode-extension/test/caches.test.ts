@@ -1,44 +1,45 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CliLabel, CliLabels, CliToken } from "../src/cli";
-import { TokenCache } from "../src/credentials";
+import type { CliAccess, CliLabel, CliLabels } from "../src/cli";
+import { AccessCache } from "../src/credentials";
 import { choose, LabelCache, summary, tooltip } from "../src/labels";
 
-const tokenAt = (value: string, expires_at: number | null): CliToken => ({ access_token: value, expires_at, profile: "p", user: null });
+const tokenAt = (value: string, expires_at: number | null): CliAccess =>
+  ({ access_token: value, expires_at, profile: "p", user: null, endpoint: "https://g.example/v1" });
 
 test("tokens are cached until shortly before expiry, at most four minutes, and shared by concurrent calls", async () => {
   let now = 1000;
   let calls = 0;
-  const cache = new TokenCache(async () => tokenAt(`t${++calls}`, now + 600), () => now);
-  assert.deepEqual(await Promise.all([cache.get(), cache.get()]), ["t1", "t1"]);
+  const cache = new AccessCache(async () => tokenAt(`t${++calls}`, now + 600), () => now);
+  assert.deepEqual((await Promise.all([cache.get(), cache.get()])).map((access) => access.access_token), ["t1", "t1"]);
   now += 239;
-  assert.equal(await cache.get(), "t1");
+  assert.equal((await cache.get()).access_token, "t1");
   now += 2;
-  assert.equal(await cache.get(), "t2");
+  assert.equal((await cache.get()).access_token, "t2");
   cache.invalidate();
-  assert.equal(await cache.get(), "t3");
+  assert.equal((await cache.get()).access_token, "t3");
 });
 
 test("tokens close to expiry are renewed sooner, and keys without expiry use the four-minute limit", async () => {
   let now = 1000;
   let calls = 0;
-  const expiring = new TokenCache(async () => tokenAt(`t${++calls}`, now + 90), () => now);
+  const expiring = new AccessCache(async () => tokenAt(`t${++calls}`, now + 90), () => now);
   await expiring.get();
   now += 31;
-  assert.equal(await expiring.get(), "t2");
-  const fixed = new TokenCache(async () => tokenAt("key", null), () => now);
-  assert.equal(await fixed.get(), "key");
+  assert.equal((await expiring.get()).access_token, "t2");
+  const fixed = new AccessCache(async () => tokenAt("key", null), () => now);
+  assert.equal((await fixed.get()).access_token, "key");
 });
 
 test("failed token calls are not cached", async () => {
   let fail = true;
-  const cache = new TokenCache(async () => {
+  const cache = new AccessCache(async () => {
     if (fail) throw new Error("No login");
     return tokenAt("t", null);
   });
   await assert.rejects(cache.get(), /No login/);
   fail = false;
-  assert.equal(await cache.get(), "t");
+  assert.equal((await cache.get()).access_token, "t");
 });
 
 const label = (key: string, value: string | null, extra: Partial<CliLabel> = {}): CliLabel =>

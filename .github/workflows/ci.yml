@@ -13,13 +13,43 @@ permissions:
   contents: read
 
 jobs:
+  # macOS runners are scarce: a job can wait for hours and then be cancelled. So macOS runs once per
+  # change, after the merge on main, and in runs started by hand. Pull requests and the merge queue
+  # test Linux and Windows only, so a missing macOS machine never holds up a merge. A release
+  # requires the macOS pass ("Tested on macOS") on its commit.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.plan.outputs.macos }}
+      systems: ${{ steps.plan.outputs.systems }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = push ] || [ "$EVENT" = workflow_dispatch ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo 'systems=["ubuntu-latest", "windows-latest", "macos-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::macOS is tested on main after the merge, or when this workflow is run by hand."
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+            echo 'systems=["ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.11", "3.13"]
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        # On macOS only the oldest and the main version.
+        exclude:
+          - { os: macos-latest, python: "3.12" }
+          - { os: macos-latest, python: "3.14" }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -34,17 +64,13 @@ jobs:
   # VKM_REQUIRE must be present: a missing tool fails instead of skipping.
   live:
     name: live (${{ matrix.os }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            require: claude,codex,opencode,bash,zsh,fish,pwsh
-          - os: macos-latest
-            require: claude,codex,opencode,bash,zsh,fish,pwsh
-          - os: windows-latest
-            require: claude,codex,opencode,bash,pwsh
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -65,17 +91,20 @@ jobs:
         shell: bash
       - run: python -m unittest discover -s tests -v
         env:
-          VKM_REQUIRE: ${{ matrix.require }}
+          # No zsh or fish on Windows.
+          VKM_REQUIRE: ${{ matrix.os == 'windows-latest' && 'claude,codex,opencode,bash,pwsh' || 'claude,codex,opencode,bash,zsh,fish,pwsh' }}
 
   # The real OS credential vault: sign-in, renewal and logout against a fake gateway, and sessions
   # split across vault entries. Writes only uniquely named test entries.
   vault:
     name: vault (${{ matrix.os }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     env:
       VKM_TEST_VAULT: "1"
       VKM_REQUIRE: vault
@@ -100,6 +129,7 @@ jobs:
   # companion's handler; inside, the relay, the CLI's forwarded sign-in and the pinned agents.
   devcontainer:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -119,23 +149,20 @@ jobs:
   # and a real VS Code extension host with a fake CLI and gateway. Packaged once, on Linux.
   vscode-extension:
     name: vscode-extension (${{ matrix.os }})
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            require: relay
-          - os: macos-latest
-            require: relay
-          - os: windows-latest
-            require: ""
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: vscode-extension
         shell: bash
     env:
-      VKM_REQUIRE: ${{ matrix.require }}
+      # The relay test needs Unix sockets: not on Windows.
+      VKM_REQUIRE: ${{ matrix.os != 'windows-latest' && 'relay' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -167,12 +194,26 @@ jobs:
     # job and platform above. always() makes it run, and fail, when one of them fails; a skipped
     # required check would count as passing.
     name: Test features
-    needs: [test, live, vault, devcontainer, vscode-extension]
+    # Runs without macOS on pull requests and in the merge queue, and fails when a macOS job fails or
+    # is cancelled where it runs (main, by hand).
+    needs: [plan, test, live, vault, devcontainer, vscode-extension]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: |
-          for result in ${{ needs.test.result }} ${{ needs.live.result }} ${{ needs.vault.result }} \
+          for result in ${{ needs.plan.result }} ${{ needs.test.result }} ${{ needs.live.result }} ${{ needs.vault.result }} \
               ${{ needs.devcontainer.result }} ${{ needs.vscode-extension.result }}; do
             test "$result" = "success"
           done
+
+  # Release reads this check to know that the commit passed on macOS too: the merge queue skips macOS
+  # on the same commit, so "Test features" alone does not say so.
+  macos-summary:
+    name: Tested on macOS
+    needs: [plan, test-summary]
+    if: always() && needs.plan.outputs.macos == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.test-summary.result }}" = "success"

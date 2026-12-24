@@ -22,8 +22,9 @@ class MyGateway:
         # The headers labels can fill on this gateway (static: profiles are validated without a gateway).
         return OUTPUTS
 
-    def catalogue(self, key: str, credential: Credential, config: LabelConfig) -> list[Choice] | None:
+    def catalogue(self, key: str, credential: Callable[[], Credential], config: LabelConfig) -> list[Choice] | None:
         # Values the gateway lists for one label key (for the picker), or None if it cannot list them.
+        # Call credential() only when the request needs it: it can ask the user to sign in.
         ...
 ```
 
@@ -44,7 +45,7 @@ OUTPUTS = (
 - A `list` default must satisfy the format rules for any set of keys (all entries that start with a
   placeholder start with the same one) and let every required label reach the output.
 - `reserved(result)` refuses results the gateway gives another meaning to (LiteLLM: `User-Agent: `
-  tags and its routing tag `default`); such a result blocks the request.
+  and `litellm:` tags and its routing tag `default`); such a result blocks the request.
 - `catalogue` may use `config.inversions(output_name, key)`, the `(prefix, suffix)` pairs of entries
   `PREFIX${KEY}SUFFIX`, to read values back from what the gateway stored (LiteLLM: `/tag/list`).
 
@@ -79,8 +80,10 @@ with `expires_at=None`.
 
 ## A tool
 
-Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)`,
-`command(context, attribution, args, model)` and `launch(...)`, and add it to
+Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)` (it may
+use only `context.home`, because the profile can be deleted already),
+`command(context, attribution, args, model)`, `launch(...)` and `directory(args, start)` (the folder
+the tool works in, when an argument such as Codex's `-C` names another than `start`), and add it to
 `INTEGRATIONS`. Use only the `IntegrationContext` (profile, gateway, `cli_command(...)` for
 helper commands, the configuration folder, the effective label configuration `labels`) and the
 resolved labels (`Attribution`); get URLs from `context.gateway.endpoint(...)`, headers from

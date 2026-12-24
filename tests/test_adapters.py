@@ -19,6 +19,7 @@ from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.integrations.common import header_variable, shell_command
 from virtual_key_mapper.labels import JSON, LIST, Attribution, Label, LabelDefinition, Output
 from virtual_key_mapper.profiles import Profile
+from isolation import TOOL_CONFIGURATION, isolate_tool_configuration
 
 
 LABELS = (LabelDefinition("customer", required=True),)
@@ -83,6 +84,7 @@ def fixed_settings(values):
 
 class FakeAdapterTests(unittest.TestCase):
     def setUp(self):
+        isolate_tool_configuration(self)
         adapters = (
             patch.dict(registry.GATEWAYS, {"fake": FakeGateway}),
             patch.dict(registry.AUTH, {"fixed": registry.AuthKind(FixedKeyAuth, fixed_settings)}),
@@ -97,7 +99,7 @@ class FakeAdapterTests(unittest.TestCase):
         self.attribution = Attribution((Label("customer", "A", "explicit", "--label"),))
 
     def command(self, agent, args=(), model="alias"):
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {name: os.environ[name] for name in TOOL_CONFIGURATION}, clear=True):
             return registry.INTEGRATIONS[agent].command(self.context, self.attribution, list(args), model)
 
     def test_claude_uses_the_gateway_endpoint_and_headers(self):
@@ -148,7 +150,7 @@ class FakeAdapterTests(unittest.TestCase):
             completed = subprocess.CompletedProcess([], 0)
             with patch("virtual_key_mapper.cli.NativeKeyring"), \
                     patch("virtual_key_mapper.cli.find_checkout", return_value=None), \
-                    patch("virtual_key_mapper.integrations.common.shutil.which", return_value="claude"), \
+                    patch("virtual_key_mapper.integrations.common.find_program", return_value="claude"), \
                     patch("virtual_key_mapper.integrations.common.subprocess.run", return_value=completed) as run:
                 self.assertEqual(call(
                     "profile", "add", "fake", "--gateway", "https://fake.example",

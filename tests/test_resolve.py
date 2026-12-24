@@ -1,7 +1,10 @@
+import contextlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.gateways.litellm import OUTPUTS
@@ -54,7 +57,10 @@ class LabelFileTests(unittest.TestCase):
     def test_writing_merges_keys_and_keeps_explicit_empty_values(self):
         folder = self.home / "src"
         path = write_label_file(folder, {"customer": "acme", "project": "web"}, self.home)
-        write_label_file(folder, {"project": "", "team": 'a"b'}, self.home)
+        with self.assertRaisesRegex(CredentialError, "different value for: project"):
+            write_label_file(folder, {"project": "", "team": 'a"b'}, self.home)
+        write_label_file(folder, {"customer": "acme"}, self.home)  # The same value is no change.
+        write_label_file(folder, {"project": "", "team": 'a"b'}, self.home, replace=True)
         self.assertEqual(read_label_file(path), {"customer": "acme", "project": "", "team": 'a"b'})
         self.assertTrue(path.read_text(encoding="utf-8").startswith("# Labels for AI tool requests"))
         too_large = {f"k{index}": "z" * 256 for index in range(16)}
@@ -68,6 +74,39 @@ class LabelFileTests(unittest.TestCase):
         outside.mkdir(parents=True)
         path = write_label_file(self.root / "work", {"customer": "work"}, self.home)
         self.assertEqual(find_label_file(outside, self.home), path)
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_the_file_is_readable_for_others_like_any_new_file(self):
+        folder = self.home / "src"
+        self.addCleanup(os.umask, os.umask(0o022))
+        path = write_label_file(folder, {"customer": "acme"}, self.home)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        for before, after in ((0o600, 0o644), (0o664, 0o664)):
+            path.chmod(before)
+            write_label_file(folder, {"customer": "acme"}, self.home)
+            self.assertEqual(path.stat().st_mode & 0o777, after)
+        self.assertEqual([item.name for item in folder.iterdir() if item.is_file()], [".vkm"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_another_users_file_in_a_folder_anyone_can_write_to_is_skipped(self):
+        open_folder = self.root / "open"
+        repository = open_folder / "repo"
+        repository.mkdir(parents=True)
+        team = self.root / ".vkm"
+        team.write_text("[labels]\ncustomer = \"team\"\n", encoding="utf-8")
+        planted = write_label_file(open_folder, {"customer": "planted"}, self.home)
+        open_folder.chmod(0o1777)
+        self.assertEqual(find_label_file(repository, self.home), planted, "your own file counts")
+        if os.getuid() == 0:
+            os.chown(planted, 12345, -1)
+            someone_else = contextlib.nullcontext()
+        else:
+            someone_else = patch("virtual_key_mapper.resolve.os.getuid", return_value=os.getuid() + 1)
+        with someone_else:
+            self.assertEqual(find_label_file(repository, self.home), team)
+            self.assertEqual(find_label_file(repository, self.home, root=open_folder), planted, "a checkout's own file counts")
+            open_folder.chmod(0o755)
+            self.assertEqual(find_label_file(repository, self.home), planted)
 
     def test_invalid_files_are_errors_not_silently_ignored(self):
         path = self.nested / ".vkm"
@@ -155,6 +194,13 @@ class ResolverTests(unittest.TestCase):
         write_label_file(nested, {"customer": "acme"}, self.home)
         found = self.resolve(directory=nested)
         self.assertEqual((found.get("project").value, found.get("customer").value), (None, "acme"))
+
+    def test_a_skipped_file_is_listed_as_ignored(self):
+        self.write(customer="globex")
+        with patch("virtual_key_mapper.resolve.anyones_file", return_value=True):
+            found = self.resolve()
+        self.assertEqual(found.missing, ("customer",))
+        self.assertEqual([(item.key, item.source, item.detail) for item in found.ignored], [(".vkm", "file", str(self.directory / ".vkm"))])
 
     def test_the_launch_marker_is_not_a_source(self):
         self.write(customer="globex")

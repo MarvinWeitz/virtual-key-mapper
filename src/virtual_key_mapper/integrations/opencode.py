@@ -12,16 +12,16 @@ previous launch-time token there, and ``setup`` refuses.
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
-from ..adapters import Api, IntegrationContext
+from ..adapters import Api, IntegrationContext, RemovalContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..models import list_models
 from ..profiles import atomic_write_text
+from ..programs import find_program
 from .common import TOKEN_VARIABLE, attribution_headers, child_environment, execute, set_launch_marker
 
 PROVIDER = "vkm"
@@ -38,9 +38,15 @@ let token = null;
 function cli(args) {
   return new Promise((resolve, reject) => {
     execFile(SETTINGS.cli[0], [...SETTINGS.cli.slice(1), ...args], { windowsHide: true, maxBuffer: 1 << 20 },
-      (error, stdout, stderr) => error
-        ? reject(new Error(String(stderr || error.message).replace(/^Error: /, "").trim()))
-        : resolve(JSON.parse(stdout)));
+      (error, stdout, stderr) => {
+        if (error) return reject(new Error(String(stderr || error.message).replace(/^Error: /, "").trim()));
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          // Without the output, which may hold a credential.
+          reject(new Error(`vkm: cannot read the answer of 'vkm ${args[0]}'. Nothing was sent.`));
+        }
+      });
   });
 }
 
@@ -48,7 +54,11 @@ async function credential() {
   const now = Date.now() / 1000;
   const until = token && Math.min(token.fetched + 240, token.expires_at === null ? Infinity : token.expires_at - 60);
   if (!token || now >= until) {
-    token = { ...(await cli(["token", "--json", "--profile", SETTINGS.profile])), fetched: now };
+    const answer = await cli(["token", "--json", "--profile", SETTINGS.profile]);
+    if (typeof answer?.access_token !== "string" || !answer.access_token) {
+      throw new Error("vkm: 'vkm token' returned no credential. Nothing was sent.");
+    }
+    token = { ...answer, fetched: now };
   }
   return token.access_token;
 }
@@ -165,6 +175,9 @@ class OpenCode:
 
     # Launch
 
+    def directory(self, args: Sequence[str], start: Path) -> Path:
+        return start
+
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,
         major: int = 1,
@@ -217,7 +230,7 @@ class OpenCode:
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,
     ) -> int:
         self.command(context, attribution, args, model)  # Validate before looking for the binary.
-        executable = shutil.which("opencode")
+        executable = find_program("opencode")
         if executable is None:
             raise CredentialError("Install 'opencode' and make it available on PATH.")
         command, env = self.command(context, attribution, args, model, _opencode_major(executable))
@@ -271,7 +284,7 @@ class OpenCode:
         return isinstance(entry, str) and entry.startswith((context.home / "opencode").as_uri() + "/vkm-")
 
     def setup(self, context: IntegrationContext, model: str | None = None, replace: bool = False) -> list[str]:
-        executable = shutil.which("opencode")
+        executable = find_program("opencode")
         if executable is not None and _opencode_major(executable) != 1:
             raise CredentialError("Setup supports OpenCode v1 plugins; use 'vkm run opencode' with v2.")
         path = config_path()
@@ -295,7 +308,7 @@ class OpenCode:
             *notes,
         ]
 
-    def remove(self, context: IntegrationContext) -> list[str]:
+    def remove(self, context: RemovalContext | IntegrationContext) -> list[str]:
         path = config_path()
         original, data = self._read(path)
         if original is None:

@@ -36,7 +36,9 @@ export interface ChatRequest {
   [option: string]: unknown;
 }
 
-/** Stream `<endpoint>/chat/completions`, reporting text and tool calls as they arrive. */
+const BROKEN_OFF = "The gateway's answer broke off before it was complete.";
+
+/** Stream `<endpoint>/chat/completions`, reporting text and tool calls as they arrive; fails when the answer has no end. */
 export async function streamChat(
   endpoint: string, token: string, headers: Record<string, string>, request: ChatRequest,
   report: (event: StreamEvent) => void, signal?: AbortSignal,
@@ -52,9 +54,19 @@ export async function streamChat(
   if (!response.ok || !response.body) throw await failure(response);
   const decoder = new StreamDecoder();
   const text = new TextDecoder();
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    decoder.push(text.decode(chunk, { stream: true })).forEach(report);
+  const chunks = (response.body as unknown as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+  for (;;) {
+    let next: IteratorResult<Uint8Array>;
+    try {
+      next = await chunks.next();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error(BROKEN_OFF);
+    }
+    if (next.done) break;
+    decoder.push(text.decode(next.value, { stream: true })).forEach(report);
   }
   decoder.push(text.decode() + "\n").forEach(report);
+  if (!decoder.finished) throw new Error(BROKEN_OFF); // Also drops half-received tool calls.
   decoder.flush().forEach(report);
 }

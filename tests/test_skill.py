@@ -67,6 +67,15 @@ class SkillTests(unittest.TestCase):
         schema = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["$schema"]
         self.assertRegex(schema, r"^https://agent-plugins\.org/schemas/1\.\d+\.\d+/plugin\.schema\.json$")
 
+    def test_a_release_is_not_older_than_the_version_the_skills_ask_for(self):
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        if re.search(r"^## (.+)$", changelog, re.MULTILINE)[1] == "Unreleased":
+            return  # The next release's number is not chosen yet.
+        for file in self.skill_files():
+            for needed in re.findall(r"needs vkm (\d+\.\d+\.\d+) or newer", file.read_text(encoding="utf-8")):
+                with self.subTest(skill=file.parent.name):
+                    self.assertLessEqual(tuple(map(int, needed.split("."))), tuple(map(int, __version__.split("."))))
+
     def test_the_commands_in_code_blocks_parse(self):
         for file in self.skill_files():
             blocks = re.findall(r"```bash\n(.*?)```", file.read_text(encoding="utf-8"), re.DOTALL)

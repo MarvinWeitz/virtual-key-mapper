@@ -10,7 +10,7 @@ from ..errors import CredentialError
 from ..profiles import Profile, ProfileStore
 from ..storage import SecretStore
 from ..transport import HTTP_ERROR_ADVICE, REQUEST_TIMEOUT_SECONDS, GatewayError
-from .litellm_oauth import IdentityChanged, LiteLLMClient, Session, team_id
+from .litellm_oauth import IdentityChanged, LiteLLMClient, Session, UnusableRenewal, team_id
 
 # Two gateway round trips (refresh plus a possible revoke) at the transport timeout, plus vault I/O.
 LOCK_WAIT_SECONDS = 60
@@ -180,7 +180,10 @@ class SessionManager:
                     raise CredentialError(f"{error} The gateway refused the sign-in; {relogin}.") from None
                 return self._retry_later(profile, session, f"{error} {detail}")
             except CredentialError as error:
-                # An unusable response, e.g. from an intermediary; the refresh token may still be valid.
+                # An unusable response, e.g. from an intermediary; the refresh token may still be valid,
+                # unless the response replaced it.
+                if isinstance(error, UnusableRenewal):
+                    session = replace(session, refresh_token=error.refresh_token)
                 return self._retry_later(profile, session, f"{error} Renewal will be retried; the stored sign-in was kept.")
             try:
                 self.secrets.put(self.account(profile), renewed.to_dict())
