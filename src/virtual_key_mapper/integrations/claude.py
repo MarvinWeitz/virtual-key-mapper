@@ -225,6 +225,10 @@ def _exclude_from_git(root: Path, path: Path) -> None:
         pass
 
 
+# The events of the hooks that setup adds (``Claude._hooks``); removal needs no profile to find them.
+_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit")
+
+
 class Claude:
     """Claude Code through the gateway's Anthropic Messages API."""
 
@@ -378,7 +382,7 @@ class Claude:
             del data["model"]
         hooks = data.get("hooks")
         if isinstance(hooks, dict):
-            for event in self._hooks(context):
+            for event in _HOOK_EVENTS:
                 if isinstance(hooks.get(event), list):
                     hooks[event] = [entry for entry in hooks[event] if not _our_hook(entry)]
                     if not hooks[event]:
