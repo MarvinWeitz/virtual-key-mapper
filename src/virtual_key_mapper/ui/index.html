@@ -121,6 +121,7 @@
               <legend>Save as</legend>
               <label><input type="radio" name="kind" value="personal" checked><span>Only for me (this repository on this computer)</span></label>
               <label><input type="radio" name="kind" value="shared"><span>A <code>.vkm</code> file to commit for the team</span></label>
+              <label id="include" hidden><input type="checkbox" name="include"><span>Include the values saved only for me</span></label>
               <label><input type="checkbox" name="replace"><span>Change values I already saved</span></label>
             </fieldset>
             <div class="actions">
@@ -142,7 +143,7 @@
     <div class="label-row">
       <label>Key<input name="key" required pattern="[a-z][a-z0-9_\-]{0,31}" placeholder="customer"></label>
       <label class="grow">Description<input name="description" placeholder="Who the work is billed to"></label>
-      <label class="grow">Values to choose from (optional)<input name="values" placeholder="acme=Acme, globex=Globex"></label>
+      <label class="grow">Values to choose from, one per line (optional)<textarea name="values" rows="3" spellcheck="false" placeholder="acme=Acme, Inc.&#10;globex=Globex"></textarea></label>
       <label class="check"><input type="checkbox" name="required"> Required</label>
       <label class="check"><input type="checkbox" name="strict"> Only these values</label>
       <button type="button" class="remove" aria-label="Remove this label">Remove</button>

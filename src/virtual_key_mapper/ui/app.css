@@ -144,7 +144,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger { color: var(--error); border-color: var(--error); margin-left: auto; }
 button:disabled { opacity: 0.55; cursor: progress; }
 
-input, select {
+input, select, textarea {
   font: inherit;
   width: 100%;
   padding: 7px 10px;
@@ -154,12 +154,14 @@ input, select {
   color: var(--text);
 }
 
+textarea { display: block; resize: vertical; }
+
 input[type="checkbox"], input[type="radio"] { width: auto; margin: 0 6px 0 0; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 label { display: block; font-size: 13px; color: var(--muted); }
-label > input, label > select { margin-top: 4px; color: var(--text); font-size: 15px; }
+label > input, label > select, label > textarea { margin-top: 4px; color: var(--text); font-size: 15px; }
 label.check, fieldset.inline label { display: flex; align-items: center; color: var(--text); font-size: 15px; }
 .panel > label + label, .panel > label.check { margin-top: 10px; }
 
