@@ -54,6 +54,7 @@ for both; the tools and extensions only consume its outputs.
 | `rules.py` | The central rules document (version 2), its matching and cache |
 | `resolve.py` | Per-key resolution, `.vkm` files, loading the configuration, the `repo show --json` document |
 | `repositories.py` | Git identity normalization, `find_checkout`, personal label bindings (`repositories.json`) |
+| `programs.py` | Finds `git`, `ssh` and the tools on `PATH`, never in the current folder |
 | `auth/litellm_oauth.py`, `auth/litellm_sso.py` | LiteLLM native SSO client; session renewal and locking |
 | `auth/forwarded.py` | Credentials relayed from the local machine (Dev Containers) |
 | `gateways/litellm.py` | LiteLLM endpoints, the `tags` and `metadata` outputs, the `/tag/list` catalogue |
@@ -610,6 +611,9 @@ for one-off launches and overrides.
   endpoints are pinned to the gateway origin, the OpenCode plugin checks the base URL, Codex
   forbids providers in project configuration, and rules URLs only get the credential on the
   gateway's own origin.
+- Repository content cannot run as a program: `git`, `ssh` and the tools start by their full path
+  from `PATH` (`programs.find_program`). By a bare name, Windows would first look in the current
+  folder, and the shell hook runs in every folder you enter.
 - Labels are client-side attribution. They can be omitted or chosen freely by anyone with a
   valid sign-in (`strict` only stops mistakes); enforcing allowed values needs a gateway-side
   policy (for LiteLLM an `async_pre_call_hook` validating the tags against the user's or team's

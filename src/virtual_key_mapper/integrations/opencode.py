@@ -12,7 +12,6 @@ previous launch-time token there, and ``setup`` refuses.
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Mapping
@@ -22,6 +21,7 @@ from ..errors import CredentialError
 from ..labels import Attribution
 from ..models import list_models
 from ..profiles import atomic_write_text
+from ..programs import find_program
 from .common import TOKEN_VARIABLE, attribution_headers, child_environment, execute, set_launch_marker
 
 PROVIDER = "vkm"
@@ -217,7 +217,7 @@ class OpenCode:
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,
     ) -> int:
         self.command(context, attribution, args, model)  # Validate before looking for the binary.
-        executable = shutil.which("opencode")
+        executable = find_program("opencode")
         if executable is None:
             raise CredentialError("Install 'opencode' and make it available on PATH.")
         command, env = self.command(context, attribution, args, model, _opencode_major(executable))
@@ -271,7 +271,7 @@ class OpenCode:
         return isinstance(entry, str) and entry.startswith((context.home / "opencode").as_uri() + "/vkm-")
 
     def setup(self, context: IntegrationContext, model: str | None = None, replace: bool = False) -> list[str]:
-        executable = shutil.which("opencode")
+        executable = find_program("opencode")
         if executable is not None and _opencode_major(executable) != 1:
             raise CredentialError("Setup supports OpenCode v1 plugins; use 'vkm run opencode' with v2.")
         path = config_path()

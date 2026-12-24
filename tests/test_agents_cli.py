@@ -291,7 +291,7 @@ class AgentTests(unittest.TestCase):
             _opencode_command([], 3)
 
     def test_launch_opencode_v2_uses_child_only_private_configuration(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value="opencode"), \
+        with patch("virtual_key_mapper.integrations.opencode.find_program", return_value="opencode"), \
                 patch("virtual_key_mapper.integrations.common.subprocess.run") as run:
             run.side_effect = [
                 subprocess.CompletedProcess([], 0, "opencode v2.0.22\n", ""),
@@ -308,7 +308,7 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("secret", " ".join(child_call.args[0]))
 
     def test_launch_opencode_v1_keeps_original_execution_mode(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value="opencode"), \
+        with patch("virtual_key_mapper.integrations.opencode.find_program", return_value="opencode"), \
                 patch("virtual_key_mapper.integrations.common.subprocess.run") as run:
             run.side_effect = [
                 subprocess.CompletedProcess([], 0, "1.2.3\n", ""),
@@ -328,14 +328,14 @@ class AgentTests(unittest.TestCase):
             agent_command("opencode", self.profile, "secret", [])
 
     def test_launch_preserves_child_exit_status(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value="claude"), \
+        with patch("virtual_key_mapper.integrations.common.find_program", return_value="claude"), \
                 patch("virtual_key_mapper.integrations.common.subprocess.run") as run:
             run.return_value.returncode = 7
             self.assertEqual(launch("claude", self.profile, "secret", [], None), 7)
             self.assertFalse(run.call_args.kwargs["check"])
 
     def test_missing_agent_has_actionable_error(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value=None):
+        with patch("virtual_key_mapper.integrations.common.find_program", return_value=None):
             with self.assertRaises(CredentialError):
                 launch("codex", self.profile, "secret", [], None)
 

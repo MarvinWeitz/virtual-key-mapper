@@ -1,13 +1,13 @@
 import os
 import re
 import shlex
-import shutil
 import subprocess
 from typing import Mapping, MutableMapping, Sequence
 
 from ..adapters import IntegrationContext
 from ..errors import CredentialError
 from ..labels import LAUNCH_VARIABLE, Attribution, launch_marker, parse_launch_marker
+from ..programs import find_program
 
 TOKEN_VARIABLE = "VKM_TOKEN"
 # Set with the header variables by the shell hook and 'run codex': the session's attribution was resolved.
@@ -102,7 +102,7 @@ def require_attribution_environment(environ: Mapping[str, str]) -> None:
 
 def run(name: str, command: list[str], env: dict[str, str]) -> int:
     """Start the installed tool with a child-only environment and return its exit status."""
-    executable = shutil.which(command[0])
+    executable = find_program(command[0])
     if executable is None:
         raise CredentialError(f"Install '{name}' and make it available on PATH.")
     return execute(name, [executable, *command[1:]], env)
