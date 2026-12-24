@@ -3,18 +3,22 @@
 A tool that knows nothing about vkm sets its base URL to ``http://127.0.0.1:PORT/<api>`` (one prefix per wire
 protocol, such as ``openai-chat``) and the proxy key as its API key. Labels come from ``X-Vkm-Label`` headers
 (``KEY=VALUE``, comma-separated), then from the folder in ``X-Vkm-Directory`` or the folder the proxy started in.
-Nothing is forwarded while a required label has no value.
+Nothing is forwarded while a required label has no value, and only model requests are forwarded: the gateway may
+offer more to the user's key, such as managing keys, than a tool should reach.
 """
 
 import hmac
 import json
+import re
 import secrets
+import sys
 import threading
 import time
-from http.client import HTTPException, HTTPResponse
+from http.client import HTTPException
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.error import HTTPError, URLError
+from urllib.parse import SplitResult, unquote
 from urllib.request import Request, build_opener
 
 from .adapters import Api, Credential
@@ -33,6 +37,12 @@ PREFIXES = {api.value: api for api in Api}
 MAX_BODY = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 600
 _CHUNK = 65536
+SERVICE_SECONDS = 30  # How long the label rules are reused before they are read again.
+_OPENAI = ("chat/completions", "completions", "responses", "embeddings", "images", "audio", "moderations")
+# The model requests of each wire protocol, below its base URL: these paths and what is below them.
+PATHS = {Api.ANTHROPIC_MESSAGES: ("v1/messages",), Api.OPENAI_CHAT: _OPENAI, Api.OPENAI_RESPONSES: _OPENAI}
+# The model list, which can only be read.
+MODELS = {Api.ANTHROPIC_MESSAGES: "v1/models", Api.OPENAI_CHAT: "models", Api.OPENAI_RESPONSES: "models"}
 # Headers that belong to one connection, or that the proxy sets itself.
 _HOP = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
@@ -76,6 +86,27 @@ def request_labels(values: list[str]) -> dict[str, str]:
     return labels
 
 
+def check_path(method: str, api: Api, path: str) -> None:
+    """Refuse anything but a model request; ``path`` is what follows the prefix, as the client sent it."""
+    decoded = path
+    for _ in range(3):
+        decoded = unquote(decoded)
+    parts = re.split(r"[/\\]", decoded)
+    # A path that is still encoded, or has empty or dot segments, could mean another one to the gateway.
+    clean = unquote(decoded) == decoded and not any(part in ("", ".", "..") for part in parts)
+    if clean and _below(decoded, MODELS[api]):
+        if method not in ("GET", "HEAD"):
+            raise ProxyError(405, "The proxy only reads the model list.")
+    elif not clean or not any(_below(decoded, allowed) for allowed in PATHS[api]):
+        raise ProxyError(
+            404, f"The proxy forwards only model requests; below /{api.value} these are: {', '.join((*PATHS[api], MODELS[api]))}.",
+        )
+
+
+def _below(path: str, allowed: str) -> bool:
+    return path == allowed or path.startswith(allowed + "/")
+
+
 class Proxy:
     """Resolves the labels of each request and forwards it with the profile's current credential."""
 
@@ -93,7 +124,10 @@ class Proxy:
         self.opener = opener or build_opener(NoRedirects())
         self.clock = clock
         self._credential: Credential | None = None
+        self._account: str | None = None
         self._renew_at = 0.0
+        self._service: Service | None = None
+        self._loaded_at = 0.0
         self._lock = threading.Lock()
 
     def authorized(self, headers) -> bool:
@@ -104,24 +138,41 @@ class Proxy:
                 return True
         return False
 
+    def service(self) -> Service:
+        """The profile's service with its label rules, reused for ``SERVICE_SECONDS`` while the profile is unchanged."""
+        current = self.services(self.store, self.profile, notify=lambda message: None)
+        with self._lock:
+            cached = self._service
+            if cached is not None and 0 <= self.clock() - self._loaded_at < SERVICE_SECONDS and cached.profile == current.profile:
+                return cached
+        current.labels  # Loaded before other requests share it.
+        with self._lock:
+            self._service, self._loaded_at = current, self.clock()
+        return current
+
     def credential(self, service: Service) -> Credential:
-        """The profile's credential, reused until a minute before it expires (and at most four minutes)."""
+        """The profile's credential, reused until a minute before it expires (and at most four minutes).
+
+        Never reused for another profile, gateway or sign-in: the default profile may change while the proxy runs.
+        """
         with self._lock:
             now = self.clock()
             cached = self._credential
-            if cached is None or now >= self._renew_at:
+            if cached is None or now >= self._renew_at or self._account != service.profile.account:
                 cached = service.credential()
                 expiry = cached.expires_at if cached.expires_at is not None else now + 240
                 self._renew_at = min(expiry - 60, now + 240)
-                self._credential = cached
+                self._credential, self._account = cached, service.profile.account
             return cached
 
     def prepare(self, method: str, path: str, query: str, headers, body: bytes | None) -> Request:
         """The gateway request for one client request; raises ProxyError or CredentialError when it must not go out."""
         prefix, _, rest = path.lstrip("/").partition("/")
         api = PREFIXES[prefix]
-        messages: list[str] = []
-        service = self.services(self.store, self.profile, notify=messages.append)
+        if any(not 33 <= ord(char) <= 126 for char in path + query):
+            raise ProxyError(400, "The request address must be percent-encoded.")
+        check_path(method, api, rest)
+        service = self.service()
         directory = self._directory(headers.get(DIRECTORY_HEADER))
         explicit = {**self.labels, **request_labels(headers.get_all(LABEL_HEADER) or [])}
         checked = service.explicit(explicit, "explicit")
@@ -130,14 +181,17 @@ class Proxy:
         label_headers = attribution_headers(integration, attribution)  # Raises while required labels are missing.
         token = self.credential(service).secret
         drop = {name.lower() for name in service.labels.header_names()} | _HOP
-        forwarded = {
-            name: value for name, value in headers.items()
-            if name.lower() not in drop and not name.lower().startswith("x-vkm-") and not name.lower().endswith("api-key")
-        }
+        repeated: dict[str, list[str]] = {}
+        for name, value in headers.items():
+            name = name.lower()
+            if name not in drop and not name.startswith("x-vkm-") and not name.endswith("api-key"):
+                repeated.setdefault(name, []).append(value)
+        # A header sent more than once, such as a list of beta features, means the same as one with all values.
+        forwarded = {name: ", ".join(values) for name, values in repeated.items()}
         forwarded.update(label_headers)
         forwarded["Authorization"] = "Bearer " + token
         forwarded["x-api-key"] = token
-        url = service.gateway.endpoint(api).rstrip("/") + ("/" + rest if rest else "") + (f"?{query}" if query else "")
+        url = service.gateway.endpoint(api).rstrip("/") + "/" + rest + (f"?{query}" if query else "")
         return Request(url, data=body, headers=forwarded, method=method)
 
     def _directory(self, given: str | None) -> Path:
@@ -151,16 +205,17 @@ class Proxy:
             raise ProxyError(400, f"{DIRECTORY_HEADER} is not a folder: {path}")
         return path
 
-    def handle(self, handler, method: str) -> None:
+    def handle(self, handler, method: str, target: SplitResult) -> None:
         """Answer one request on ``handler`` (a BaseHTTPRequestHandler), streaming the gateway's response."""
         try:
             if handler.headers.get("Origin") is not None:
                 raise ProxyError(403, "The proxy does not answer websites.")
             if not self.authorized(handler.headers):
                 raise ProxyError(401, f"Send the proxy key from {KEY_FILE} as the API key.")
-            path, _, query = handler.path.partition("?")
             body = self._body(handler) if method not in ("GET", "HEAD") else None
-            request = self.prepare(method, path, query, handler.headers, body)
+            if method == "DELETE":
+                body = body or None  # A DELETE usually has no body, and then no content type.
+            request = self.prepare(method, target.path, target.query, handler.headers, body)
         except ProxyError as error:
             _error(handler, error.status, str(error))
             return
@@ -195,33 +250,51 @@ class Proxy:
 
 
 def _relay(handler, response, method: str) -> None:
-    """Pass status, headers and body on as they arrive, so streamed answers are not held back."""
-    handler.close_connection = True
-    handler.send_response(response.status if hasattr(response, "status") else response.code)
+    """Pass status, headers and body on as they arrive, so streamed answers are not held back.
+
+    An answer without a length is sent in chunks: when the gateway breaks it off, the last chunk is missing and
+    the client reports an incomplete answer instead of showing it as finished.
+    """
+    source = response.fp if isinstance(response, HTTPError) else response  # The response an error status wraps.
+    status = response.code if isinstance(response, HTTPError) else response.status
+    empty = method == "HEAD" or status in (204, 304)
+    sized = "Content-Length" in response.headers and "Transfer-Encoding" not in response.headers
+    chunked = not empty and not sized and handler.request_version != "HTTP/1.0"
+    handler.send_response(status)
     for name, value in response.headers.items():
-        if name.lower() not in _HOP or name.lower() == "content-length":
+        if name.lower() not in _HOP or (name.lower() == "content-length" and sized):
             handler.send_header(name, value)
+    if chunked:
+        handler.send_header("Transfer-Encoding", "chunked")
     handler.send_header("Connection", "close")
     handler.end_headers()
-    if method == "HEAD":
+    if empty:
         return
-    try:
-        # read1 hands on what has arrived without waiting for a full chunk; an error answer has only read.
-        read = response.read1 if isinstance(response, HTTPResponse) else response.read
-        while chunk := read(_CHUNK):
-            handler.wfile.write(chunk)
-            handler.wfile.flush()
-    except (OSError, HTTPException):
-        pass  # The client or the gateway closed the connection; nothing more can be sent.
+    while True:
+        try:
+            data = source.read1(_CHUNK)  # What has arrived, without waiting for a full chunk.
+            broken = not data and sized and source.length
+        except (OSError, HTTPException):
+            broken = True
+        if broken:
+            print("vkm serve: the gateway broke off its answer; the tool gets an incomplete one.", file=sys.stderr)
+            return
+        if chunked:
+            handler.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")  # An empty chunk is the last one.
+        else:
+            handler.wfile.write(data)
+        handler.wfile.flush()
+        if not data:
+            return
 
 
 def _error(handler, status: int, message: str) -> None:
     """An error both OpenAI and Anthropic clients show: ``{"error": {"message", "type"}}``."""
     body = json.dumps({"type": "error", "error": {"type": "vkm_error", "message": message}}).encode()
-    handler.close_connection = True
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Connection", "close")
     handler.end_headers()
-    handler.wfile.write(body)
+    if handler.command != "HEAD":
+        handler.wfile.write(body)

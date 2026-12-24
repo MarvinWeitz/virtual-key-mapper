@@ -1,8 +1,8 @@
 """The local API (`vkm serve`) and browser UI (`vkm ui`): the CLI's JSON documents over HTTP on 127.0.0.1.
 
-The UI's static files need no token; the page reads it from the address ``vkm ui`` opens. Every API request needs
-the random token of this start, which only the user can read from ``serve.json`` in the
-configuration folder, and the server's own ``Host``; browsers on other sites are refused by ``Origin``.
+The UI's static files need no token; the page gets it for the one-time code in the address ``vkm ui`` opens.
+Every other API request needs the random token of this start, which only the user can read from ``serve.json`` in
+the configuration folder, and the server's own ``Host``; browsers on other sites are refused by ``Origin``.
 Reads are GET; changes are POST with a JSON object body. Responses are ``{"result": ..., "messages": [...]}``
 or ``{"error": ..., "messages": [...]}``.
 """
@@ -14,13 +14,17 @@ import json
 import os
 import secrets
 import signal
+import socket
 import sys
+import threading
+import time
+import traceback
 import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qs, unquote, urlsplit
 
 from . import __version__
 from .errors import CredentialError
@@ -33,14 +37,17 @@ from .service import Service, add_profile, profile_document
 
 HOST = "127.0.0.1"
 STATE_FILE = "serve.json"
+CODE_SECONDS = 120  # How long the link that vkm ui opens can be used.
 _MAX_QUERY = 8192
 _MAX_BODY = 65536
 _MAX_FOLDERS = 500
+_LINGER_SECONDS = 2
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/app.css": ("app.css", "text/css")}
 _POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+_HOST_MESSAGE = "Requests must be addressed to 127.0.0.1 or localhost with this server's port."
 
 
 class ApiError(Exception):
@@ -262,14 +269,48 @@ def _labels(query: dict[str, list[str]]) -> dict[str, str]:
     return values
 
 
+def report_failure(what: str, error: BaseException) -> None:
+    """Print where an unexpected error happened; its own text is left out because it may quote a key."""
+    print(f"vkm serve: {what} failed unexpectedly: {type(error).__name__} (its text is not shown, it may contain a key)", file=sys.stderr)
+    print("".join(traceback.format_tb(error.__traceback__)).rstrip(), file=sys.stderr)
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows, address reuse would let another program listen on the same port and receive the requests.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, api: Api, token: str, port: int = 0, proxy: Proxy | None = None) -> None:
         self.api = api
         self.token = token
         self.proxy = proxy
+        self._code: tuple[str, float] | None = None
+        self._code_lock = threading.Lock()
         super().__init__((HOST, port), Handler)
+
+    def server_bind(self) -> None:
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def handle_error(self, request, client_address) -> None:
+        error = sys.exc_info()[1]
+        if error is not None and not isinstance(error, ConnectionError):  # A client that went away is no failure.
+            report_failure("a request", error)
+
+    def new_code(self) -> str:
+        """A code the page can exchange for the token once, within ``CODE_SECONDS``."""
+        code = secrets.token_urlsafe(32)
+        with self._code_lock:
+            self._code = (code, time.monotonic() + CODE_SECONDS)
+        return code
+
+    def redeem(self, code: str) -> bool:
+        with self._code_lock:
+            if self._code is None or not hmac.compare_digest(code.encode(errors="replace"), self._code[0].encode()):
+                return False
+            expires, self._code = self._code[1], None
+            return time.monotonic() < expires
 
     @property
     def port(self) -> int:
@@ -282,14 +323,36 @@ class Server(ThreadingHTTPServer):
     def origins(self) -> tuple[str, ...]:
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")
 
+    def shutdown_request(self, request) -> None:
+        """Close a connection once the client has read its answer.
+
+        Closing while a refused body is still arriving resets the connection, and the client loses the answer.
+        """
+        deadline = time.monotonic() + _LINGER_SECONDS
+        try:
+            request.shutdown(socket.SHUT_WR)
+            while (left := deadline - time.monotonic()) > 0:
+                request.settimeout(left)
+                if not request.recv(65536):
+                    break
+        except OSError:
+            pass  # The client went away, or did not finish in time.
+        super().shutdown_request(request)
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Server
     server_version = "vkm"
     sys_version = ""
+    protocol_version = "HTTP/1.1"  # For chunked answers from the proxy; every answer still closes the connection.
+    responded = False
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - the base class's name.
         pass  # Requests are not logged; the terminal shows only start, stop and errors.
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self.responded = True
+        super().send_response(code, message)
 
     def do_GET(self) -> None:  # noqa: N802 - the base class's name.
         self.answer("GET")
@@ -300,43 +363,75 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802 - the base class's name.
         self.answer("HEAD")
 
+    def do_DELETE(self) -> None:  # noqa: N802 - the base class's name.
+        self.answer("DELETE")
+
     def refuse(self) -> None:
         self.reply(405, {"error": "Only GET and POST requests are accepted.", "messages": []})
 
-    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = refuse
+    do_PUT = do_PATCH = do_OPTIONS = refuse
 
     def answer(self, method: str) -> None:
-        prefix = urlsplit(self.path).path.lstrip("/").partition("/")[0]
-        if self.server.proxy is not None and prefix in PREFIXES:
-            if self.headers.get("Host") not in self.server.origins():
-                self.reply(403, {"error": "Requests must be addressed to 127.0.0.1 or localhost with this server's port.", "messages": []})
-            else:
-                self.server.proxy.handle(self, method)
-            return
-        if method == "HEAD":
-            self.refuse()
-            return
-        if method == "GET" and urlsplit(self.path).path in STATIC:
-            self.static(urlsplit(self.path).path)
-            return
+        self.close_connection = True
         messages: list[str] = []
+        path = "a request"
         try:
-            self.check()
-            target = urlsplit(self.path)
-            if len(target.query) > _MAX_QUERY:
-                raise ApiError(414, "The query is too long.")
-            query = parse_qs(target.query, keep_blank_values=True, strict_parsing=False)
-            body = self.body() if method == "POST" else {}
-            result = self.server.api.handle(method, target.path, query, body, messages)
+            target = self.target()
+            path = target.path
+            if self.server.proxy is not None and path.lstrip("/").partition("/")[0] in PREFIXES:
+                self.check_host()
+                self.server.proxy.handle(self, method, target)
+                return
+            if method not in ("GET", "POST"):
+                self.refuse()
+                return
+            if method == "GET" and path in STATIC:
+                self.static(path)
+                return
+            result = self.api(method, target, messages)
         except ApiError as error:
             self.reply(error.status, {"error": str(error), "messages": messages})
         except CredentialError as error:
             self.reply(400, {"error": str(error), "messages": messages})
-        except Exception:  # noqa: BLE001 - a failing request must not stop the server or show internals.
-            print("vkm serve: a request failed unexpectedly.", file=sys.stderr)
-            self.reply(500, {"error": "The request failed unexpectedly; see the terminal running 'vkm serve'.", "messages": messages})
+        except ConnectionError:
+            pass  # The client went away.
+        except Exception as error:  # noqa: BLE001 - a failing request must not stop the server or show internals.
+            report_failure(f"{method} {path}", error)
+            if not self.responded:
+                self.reply(500, {"error": "The request failed unexpectedly; see the terminal running 'vkm serve'.", "messages": messages})
         else:
             self.reply(200, {"result": result, "messages": messages})
+
+    def target(self) -> SplitResult:
+        """The request's path and query; a client may also send a full URL, which must name this server."""
+        try:
+            target = urlsplit(self.path)
+        except ValueError:
+            raise ApiError(400, "Invalid request address.") from None
+        if (target.scheme or target.netloc) and (target.scheme != "http" or target.netloc not in self.server.origins()):
+            raise ApiError(403, _HOST_MESSAGE)
+        return target
+
+    def api(self, method: str, target: SplitResult, messages: list[str]):
+        self.check_host()
+        self.check_origin()
+        if (method, target.path) == ("POST", "/api/session"):
+            return self.session(self.body())
+        self.check_token()
+        if len(target.query) > _MAX_QUERY:
+            raise ApiError(414, "The query is too long.")
+        query = parse_qs(target.query, keep_blank_values=True, strict_parsing=False)
+        body = self.body() if method == "POST" else {}
+        return self.server.api.handle(method, target.path, query, body, messages)
+
+    def session(self, body: dict) -> dict:
+        """The token, for the one-time code in the link that ``vkm ui`` opened."""
+        if not self.server.redeem(_field(body, "code", str, required=True)):
+            raise ApiError(
+                403, "This link was already used or is too old. Stop vkm ui and run it again for a new one, "
+                "above all if you did not open the link before.",
+            )
+        return {"token": self.server.token}
 
     def body(self) -> dict:
         """A JSON object; the content type also keeps browsers from sending it from a plain form."""
@@ -358,9 +453,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def static(self, path: str) -> None:
         """The UI's files: no secrets in them, but only for this server's own host name."""
-        if self.headers.get("Host") not in self.server.origins():
-            self.reply(403, {"error": "Requests must be addressed to 127.0.0.1 or localhost with this server's port.", "messages": []})
-            return
+        self.check_host()
         name, kind = STATIC[path]
         body = importlib.resources.files(__package__).joinpath("ui", name).read_bytes()
         self.send_response(200)
@@ -371,16 +464,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
-    def check(self) -> None:
-        """Refuse requests to another host name (DNS rebinding), from other sites, or without this start's token."""
+    def check_host(self) -> None:
+        """Refuse requests to another host name (DNS rebinding)."""
         if self.headers.get("Host") not in self.server.origins():
-            raise ApiError(403, "Requests must be addressed to 127.0.0.1 or localhost with this server's port.")
+            raise ApiError(403, _HOST_MESSAGE)
+
+    def check_origin(self) -> None:
         origin = self.headers.get("Origin")
         if origin is not None and origin not in tuple(f"http://{item}" for item in self.server.origins()):
             raise ApiError(403, "Requests from other sites are refused.")
+
+    def check_token(self) -> None:
         scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")
         if scheme.lower() != "bearer" or not hmac.compare_digest(token.strip().encode(), self.server.token.encode()):
             raise ApiError(401, f"Send 'Authorization: Bearer <token>' with the token from {STATE_FILE}.")
@@ -395,8 +493,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
 
 def state_path(store: ProfileStore) -> Path:
@@ -445,9 +545,11 @@ def serve(
     if proxy is not None:
         notify(f"Proxy for tools: base URL {server.url}/<api>, with <api> one of {', '.join(PREFIXES)}; API key from {store.home / 'proxy.key'}.")
     if browser is not None:
-        address = f"{server.url}/#token={token}"  # The fragment never reaches the server or its logs.
-        if not browser or not webbrowser.open(address):
-            notify(f"Open the Virtual Key Mapper UI in your browser: {address}")
+        # Other users of this computer can see a browser's arguments, so its link has a code that works once.
+        # The fragment never reaches the server or its logs.
+        if not browser or not webbrowser.open(f"{server.url}/#code={server.new_code()}"):
+            notify(f"Open the Virtual Key Mapper UI in your browser: {server.url}/#token={token}")
+
     def stop(signum, frame) -> None:
         raise KeyboardInterrupt
 

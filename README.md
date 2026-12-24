@@ -360,6 +360,7 @@ vkm serve [--port PORT] [--directory FOLDER]
 ```
 
 `vkm ui` runs the same server and opens the setup page in your browser (`--no-browser` prints its address).
+The link it opens works once, within two minutes; run `vkm ui` again for a new one.
 
 Serves the same JSON documents as the commands on `127.0.0.1` until you stop it with Ctrl+C:
 `/api/token`, `/api/repository` (the labels and request headers of a folder, `repo show --json`),
@@ -400,10 +401,14 @@ key with your current gateway key and adds the labels:
 1. labels the request sends itself, as `X-Vkm-Label: customer=acme, project=webshop`;
 2. otherwise the `--label` values given at start;
 3. otherwise the labels of the folder in the request's `X-Vkm-Directory` header, or of the folder the
-   proxy started in. They are checked on every request, so a new `repo bind` applies at once.
+   proxy started in. They are checked on every request, so a new `repo bind` or `vkm profile use`
+   applies at once; changed label rules apply within 30 seconds.
 
-A request is refused while a required label has no value. The proxy runs until you stop it; start it
-again after changing profiles. Requests from websites are refused.
+A request is refused while a required label has no value. Only model requests are forwarded: chat
+completions, completions, responses, embeddings, images, audio, moderations and the model list, or
+Anthropic messages and the model list. Everything else the gateway offers, such as managing keys, is
+refused. If the gateway breaks off an answer, the tool gets an incomplete answer, not one that looks
+finished. The proxy runs until you stop it. Requests from websites are refused.
 
 ### GitHub Copilot Chat (VS Code)
 
