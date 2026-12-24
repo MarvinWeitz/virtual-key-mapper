@@ -236,7 +236,8 @@ the first matching rule that sets it, so a catch-all below can still supply anot
 `**` spans path segments, `*`/`?` stay within one. Write the repository as `repo show` prints it
 (lowercase, `%20` decoded to a space). `outputs` are grouped by gateway type, so one document
 can serve profiles on different gateways. A URL is cached for an hour; if a fetch fails or a
-newly published document is invalid, the last good copy is used.
+newly published document is invalid, the last good copy is used. After a failed fetch vkm asks the
+server again 5 minutes later.
 
 ### Required labels
 

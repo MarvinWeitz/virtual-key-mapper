@@ -6,6 +6,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, replace
+from http.client import HTTPException
 from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError, URLError
@@ -21,6 +22,9 @@ from .profiles import Profile, ProfileStore, atomic_write_text, gateway_origin
 from .transport import REQUEST_TIMEOUT_SECONDS, NoRedirects
 
 RULES_CACHE_SECONDS = 3600
+# With a saved copy, an unreachable server must not hold up every prompt and folder change.
+RULES_RETRY_SECONDS = 300
+SAVED_COPY_TIMEOUT_SECONDS = 5
 RULES_MAJOR, RULES_MINOR = 2, 0
 _MAX_RULES = 1000
 _MAX_GLOBSTARS = 8
@@ -181,6 +185,7 @@ class RulesLoader:
     ``token`` is only called for a URL on the gateway's own origin, so other hosts never see the credential.
     ``validate`` checks a parsed document against the profile and gateway (``LabelConfig`` building); a
     published document that fails it is treated like an invalid one, so the last good cached copy is used.
+    After a failed request that copy is used for RULES_RETRY_SECONDS before the server is asked again.
     """
 
     def __init__(
@@ -226,10 +231,10 @@ class RulesLoader:
         except (OSError, ValueError, RecursionError):
             return None
         if (
-            not isinstance(cached, dict) or set(cached) != {"url", "fetched_at", "etag", "document"}
-            or cached["url"] != url or type(cached["fetched_at"]) not in (int, float)
-            or not math.isfinite(cached["fetched_at"])
+            not isinstance(cached, dict) or set(cached) - {"failed_at", "error"} != {"url", "fetched_at", "etag", "document"}
+            or cached["url"] != url or not self._timestamp(cached["fetched_at"])
             or (cached["etag"] is not None and not isinstance(cached["etag"], str))
+            or not self._timestamp(cached.setdefault("failed_at", 0)) or not isinstance(cached.setdefault("error", ""), str)
         ):
             return None
         try:
@@ -237,8 +242,26 @@ class RulesLoader:
         except CredentialError:
             return None
 
+    def _write_cache(self, url: str, entry: dict, replaces: dict | None = None) -> None:
+        """Save an entry, best effort; with ``replaces`` only while the cache still holds that copy."""
+        path = self._cache_path(url)
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with self.store.locked("rules-cache"):
+                if replaces is not None:
+                    current = self._read_cache(url)
+                    if current is None or current[0]["fetched_at"] != replaces["fetched_at"]:
+                        return  # Another process fetched the rules meanwhile.
+                atomic_write_text(path, json.dumps(entry))
+        except (OSError, CredentialError):
+            pass  # The rules are still usable for this call; the next call fetches again.
+
     @staticmethod
-    def _stale(rules: Rules, error: CredentialError) -> Rules:
+    def _timestamp(value: object) -> bool:
+        return type(value) in (int, float) and math.isfinite(value)
+
+    @staticmethod
+    def _stale(rules: Rules, error: CredentialError | str) -> Rules:
         return replace(rules, notices=(*rules.notices, f"Using the last good copy of the label rules: {error}"))
 
     def _cached(self, url: str) -> Rules:
@@ -246,8 +269,16 @@ class RulesLoader:
         cached, rules = found if found is not None else (None, None)
         if cached is not None and 0 <= self.clock() - cached["fetched_at"] < RULES_CACHE_SECONDS:
             return rules
+        if cached is not None and 0 <= self.clock() - cached["failed_at"] < RULES_RETRY_SECONDS:
+            return self._stale(rules, cached["error"])
         try:
-            fetched = self._fetch(url, cached["etag"] if cached else None)
+            headers = self._headers(url, cached["etag"] if cached else None)  # Fails without a sign-in; not remembered.
+            try:
+                fetched = self._fetch(url, headers, REQUEST_TIMEOUT_SECONDS if cached is None else SAVED_COPY_TIMEOUT_SECONDS)
+            except CredentialError as error:
+                if cached is not None:
+                    self._write_cache(url, {**cached, "failed_at": self.clock(), "error": str(error)}, replaces=cached)
+                raise
         except CredentialError as error:
             if rules is not None:
                 return self._stale(rules, error)  # Stale rules beat no rules during an outage.
@@ -259,34 +290,32 @@ class RulesLoader:
             if rules is not None:
                 return self._stale(rules, error)  # A broken publication must not block those with valid rules.
             raise
-        path = self._cache_path(url)
-        try:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with self.store.locked("rules-cache"):
-                atomic_write_text(path, json.dumps({"url": url, "fetched_at": self.clock(), "etag": etag, "document": document}))
-        except (OSError, CredentialError):
-            pass  # The rules are still usable for this call; the next call fetches again.
+        self._write_cache(url, {"url": url, "fetched_at": self.clock(), "etag": etag, "document": document})
         return parsed
 
-    def _fetch(self, url: str, etag: str | None) -> tuple[object, str | None] | None:
-        """Return (document, etag), or None when the server confirms the cached ETag (HTTP 304)."""
+    def _headers(self, url: str, etag: str | None) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         if etag:
             headers["If-None-Match"] = etag
         parsed = urlsplit(url)
         if self.token is not None and gateway_origin(f"{parsed.scheme}://{parsed.netloc}", True) == self.profile.gateway:
             headers["Authorization"] = "Bearer " + self.token()
+        return headers
+
+    @staticmethod
+    def _fetch(url: str, headers: dict[str, str], timeout: float) -> tuple[object, str | None] | None:
+        """Return (document, etag), or None when the server confirms the cached ETag (HTTP 304)."""
         try:
-            with build_opener(NoRedirects()).open(Request(url, headers=headers), timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            with build_opener(NoRedirects()).open(Request(url, headers=headers), timeout=timeout) as response:
                 raw = response.read(_MAX_RULES_BYTES + 1)
                 new_etag = response.headers.get("ETag")
         except HTTPError as error:
             code = error.code
             error.close()
-            if code == 304 and etag:
+            if code == 304 and "If-None-Match" in headers:
                 return None
             raise CredentialError(f"Label rules request returned HTTP {code}.") from None
-        except (URLError, OSError, ValueError):
+        except (URLError, OSError, ValueError, HTTPException):
             raise CredentialError("Cannot fetch the label rules; check connectivity.") from None
         if len(raw) > _MAX_RULES_BYTES:
             raise CredentialError("Label rules exceed the size limit.")
