@@ -183,5 +183,6 @@ the terminal, so prefer passing the values. Run `vkm repo show` again to confirm
 | `Select a configured profile with --profile or 'profile use'.` | `vkm profile list`, then `vkm profile use NAME`, or step 3. |
 | `setup` refuses to replace a credential setup | Show the message; `--replace` only with the user's agreement. |
 | The gateway refuses requests after a long pause | `vkm status`; if not ready, the user runs `vkm login` again. |
-| Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). |
+| Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). In a script, start Codex with `vkm run codex`. |
+| Codex still sends the old labels | Codex keeps the labels it started with; start it again. |
 | A command is unknown | Upgrade vkm (step 1). |

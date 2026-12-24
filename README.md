@@ -312,10 +312,15 @@ Command line) or its snippet into your VS Code user settings. Check in a new ter
 Codex cannot list the gateway's models itself; `vkm models list` prints the aliases to pass to
 `--model`.
 
-Codex reads the label headers from environment variables that the shell hook sets per directory.
-Without them, or while a required label has no value, Codex gets no credential and the gateway refuses the request. The hook also makes
-`codex` start with `--no-daemon`: Codex's shared background daemon would keep the variables of the
-terminal that started it. If one is running from before, stop it once: `codex app-server daemon stop`.
+Codex reads the label headers from environment variables that the shell hook sets per directory and
+again each time you start `codex`. Without them, while a required label has no value, or when they are
+not the labels of the folder Codex starts in, Codex gets no credential and the gateway refuses the
+request. A running Codex keeps the labels it started with: start it again after you change them. The
+hook works in your terminal, not inside scripts; start Codex there with `vkm run codex`.
+
+The hook also makes `codex` start with `--no-daemon`: Codex's shared background daemon would keep the
+variables of the terminal that started it. If one is running from before, stop it once:
+`codex app-server daemon stop`.
 
 ### OpenCode
 

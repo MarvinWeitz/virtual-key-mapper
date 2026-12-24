@@ -524,20 +524,32 @@ The header values come from environment variables set per directory by
 variable per header (unset when the output is omitted) and `VKM_ATTRIBUTION=1` when the
 folder's labels are complete. The hook unsets `VKM_ATTRIBUTION` before it runs `vkm`, and when
 the labels cannot be resolved for any reason (also a profile that cannot be loaded) `vkm` prints
-statements unsetting it and every `VKM_HEADER_*` variable, so a folder never keeps another's. `setup` registers every header the adapter can send, so later
-changes to the definitions or formats need no new setup; Codex omits a header whose variable is
-unset. The token command refuses without `VKM_ATTRIBUTION` (`--require-attribution-env`).
-Tested with the real Codex: Codex then sends the request without any credential; the gateway
-rejects it, so nothing without labels is billed, but the prompt reaches the gateway. A
-gateway-side policy requiring the labels is the real backstop. The token never goes into Codex's environment, because Codex passes `*TOKEN*`
-variables to the shell commands its agent runs.
+statements unsetting it and every `VKM_HEADER_*` variable, so a folder never keeps another's. The
+hook runs when the directory changes. Labels also change without that (`repo bind`, an edited
+`.vkm`, a `git pull`), so the hook also defines a `codex` function that sets the variables again
+before each start. `setup` registers every header the adapter can send, so later changes to the
+definitions or formats need no new setup; Codex omits a header whose variable is unset.
+
+The token command (`--require-attribution-env`) refuses without `VKM_ATTRIBUTION`, and also when the
+variables are not the ones for the current labels of its working directory. Codex runs it in the
+folder Codex was started in, so a script that changes the folder and starts Codex without the hook
+gets no credential with the first folder's labels. The labels of a `vkm run --label` launch
+(`VKM_LAUNCH_LABELS`) count as current.
+
+Tested with the real Codex: after a refusal it sends the request without any credential; the
+gateway rejects it, so nothing without labels is billed, but the prompt reaches the gateway. A
+gateway-side policy requiring the labels is the real backstop. A running session keeps the
+variables it started with. After the labels change it gets no new credential: Codex 0.161 then
+stops at its next refresh, but 0.180 keeps using the credential it has until that expires.
+The token never goes into Codex's environment, because Codex passes `*TOKEN*` variables to the
+shell commands its agent runs.
 
 Interactive Codex (0.161+) normally runs sessions in a shared background daemon
 (`codex app-server`) that keeps the environment of the terminal that started it, and runs
 the token command there. Tested with the real Codex: a daemon started without the variables
 sends requests without credential or labels; one started in another repository's terminal
-sends that repository's labels. So the `shell-init` hook also defines a `codex` function that
-adds `--no-daemon`, `run codex` passes it, and `setup` writes `features.daemon_auto_start = false`.
+sends that repository's labels. So the hook's `codex` function adds `--no-daemon`, `run codex`
+passes it, and `setup` writes `features.daemon_auto_start = false`.
 A daemon started explicitly (`codex app-server daemon start`) or by an IDE extension still serves
 whatever connects to it; stop it with `codex app-server daemon stop`.
 

@@ -1,9 +1,8 @@
 """Optional: real Codex and OpenCode binaries against a local fake gateway, configured by setup and run.
 
 Set VKM_TEST_CODEX_BINARY and/or VKM_TEST_OPENCODE_BINARY. Every tool
-folder is temporary. Only the credential step is a stub (a real token needs a signed-in vault): for Codex
-it enforces VKM_ATTRIBUTION like 'token --require-attribution-env'; for OpenCode it answers
-'token --json' and passes everything else (repo show) to the real CLI.
+folder is temporary. Only the sign-in is a stub (a real token needs a signed-in vault): 'token' runs in the
+real CLI with counted stand-in keys, everything else (repo show) runs in the real CLI unchanged.
 """
 
 import contextlib
@@ -30,19 +29,24 @@ from virtual_key_mapper.registry import gateway_for
 from live import binary_tests
 
 STUB = """
-import json, os, subprocess, sys
+import subprocess, sys
 from pathlib import Path
-counter = Path(__file__).with_suffix(".calls")
+from unittest.mock import patch
 args = sys.argv[1:]
 if "token" not in args:
     sys.exit(subprocess.run(args).returncode)
-if "--require-attribution-env" in args and os.environ.get("VKM_ATTRIBUTION") != "1":
-    sys.stderr.write("No labels for this session")
-    sys.exit(1)
-with counter.open("a") as calls_file:  # Tools ask concurrently: an append never reads a half-written file.
-    calls_file.write("x")
-calls = counter.stat().st_size
-print(json.dumps({"access_token": f"token-{calls}", "expires_at": None}) if "--json" in args else f"token-{calls}")
+from virtual_key_mapper.adapters import Credential
+from virtual_key_mapper.cli import main
+
+def credential():
+    counter = Path(__file__).with_suffix(".calls")
+    with counter.open("a") as calls_file:  # Tools ask concurrently: an append never reads a half-written file.
+        calls_file.write("x")
+    return Credential(f"token-{counter.stat().st_size}")
+
+with patch("virtual_key_mapper.cli.NativeKeyring"), patch("virtual_key_mapper.cli.auth_for") as auth:
+    auth.return_value.credential.side_effect = credential
+    sys.exit(main(args[args.index("virtual_key_mapper") + 1:]))
 """
 
 
@@ -155,7 +159,7 @@ class NativeToolCase(unittest.TestCase):
         # so the test runner's own PWD would otherwise leak in.
         env = {**self.environment, **(environment or {}), "PWD": str(directory)}
         result = subprocess.run(
-            argv, cwd=directory, env=env, capture_output=True, text=True,
+            argv, cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=300, check=False,
         )
         return result.stdout + result.stderr
@@ -278,6 +282,18 @@ class NativeCodexTests(NativeToolCase):
         for headers in self.gateway.model_calls():
             self.assertNotIn("authorization", headers)
             self.assertNotIn("x-litellm-tags", headers)
+
+    def test_with_another_folders_labels_codex_gets_no_credential(self):
+        # A script that changes the folder and starts Codex keeps the variables of the shell that started it.
+        other = self.root / "other"
+        other.mkdir()
+        (other / ".vkm").write_text('[labels]\ncustomer = "other"\n', encoding="utf-8")
+        output = self.run_tool(
+            [self.binary, "exec", "--skip-git-repo-check", "Say OK"], other, self.shell_environment(self.repo),
+        )
+        self.assertIn("not the current ones", output)
+        for headers in self.gateway.model_calls():
+            self.assertNotIn("authorization", headers)
 
     def test_run_passes_its_own_labels(self):
         argv, env = Codex().command(self.stub_context(), explicit("cli"), ["exec", "--skip-git-repo-check", "Say OK"], "alias")

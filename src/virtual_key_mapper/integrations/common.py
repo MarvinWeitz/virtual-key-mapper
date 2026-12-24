@@ -3,6 +3,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Mapping, MutableMapping, Sequence
 
 from ..adapters import IntegrationContext
@@ -97,6 +98,22 @@ def require_attribution_environment(environ: Mapping[str, str]) -> None:
         raise CredentialError(
             f"No labels for this session ({ATTRIBUTION_VARIABLE} not set). Add the hook from "
             "'vkm shell-init SHELL' to your shell profile, or start the tool with 'vkm run'."
+        )
+
+
+def require_current_attribution(
+    context: IntegrationContext, attribution: Attribution, directory: Path, environ: Mapping[str, str],
+) -> None:
+    """No credential either when the session's header variables are not the ones for the tool's folder now.
+
+    The variables are fixed when the tool starts; the labels can change after that, and a script can start
+    the tool from another folder than the one the shell hook last saw.
+    """
+    if any(environ.get(name) != value for name, value in header_environment(context, attribution).items()):
+        raise CredentialError(
+            f"This session's labels are not the current ones of {directory} (profile '{context.profile.name}'): they "
+            "changed, or the tool was started from another folder. Start the tool again; in a script, start it with "
+            "'vkm run'."
         )
 
 

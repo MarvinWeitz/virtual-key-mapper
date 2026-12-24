@@ -45,7 +45,8 @@ corresponding parts, and before a release:
   the organization's "Bring Your Own Language Model Key" policy allows it.
 - **Interactive Codex on Windows** (CI drives the interactive UI only on Linux and macOS): in a new
   PowerShell window with the hook, plain `codex` in a repository with labels answers with them, also
-  after `codex app-server daemon start` from another folder (the hook's `codex` adds `--no-daemon`).
+  after `codex app-server daemon start` from another folder (the hook's `codex` adds `--no-daemon`), and
+  with the new ones when started again after `vkm repo bind --replace` in the same folder.
 - **Windows PowerShell 5.1 where scripts are blocked** (CI runs PowerShell 7 with a bypassed policy): the
   `vkm shell-init pwsh --terminal` command line in a Windows Terminal or VS Code profile loads the hook,
   and `Get-Command codex` shows `Function`.
