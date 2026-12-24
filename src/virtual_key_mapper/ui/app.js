@@ -12,7 +12,7 @@ const STATES = {
   "re-login-required": ["Sign in again", "warn"],
 };
 
-const state = { token: null, profile: null, profiles: [], definitions: [], folder: null, models: null };
+const state = { token: null, profile: null, profiles: [], definitions: [], folder: null, models: null, signedOut: false };
 const $ = (selector) => document.querySelector(selector);
 
 function element(tag, properties = {}, children = []) {
@@ -166,9 +166,28 @@ async function loadStatus() {
   pill.className = `pill ${kind}`;
   $("#status-user").textContent = status.user_id || "–";
   const signedIn = status.state === "ready" || status.state === "expired";
+  state.signedOut = status.state === "logged-out" || status.state === "re-login-required";
   $("#login").hidden = signedIn;
   $("#logout").hidden = !signedIn;
   state.models = null;
+}
+
+// The values of a label as text, one "id" or "id=name" per line; names may contain commas.
+function valueLine(choice) { return choice.name ? `${choice.id}=${choice.name}` : choice.id; }
+
+// Reads the text back. ``known`` are the values it was made from: an untouched line gives the same value again,
+// also when an id contains "=".
+function readValues(text, known) {
+  const left = [...known];
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+    const same = left.findIndex((choice) => valueLine(choice).trim() === line);
+    if (same >= 0) return left.splice(same, 1)[0];
+    const ids = known.map((choice) => choice.id).filter((id) => line.startsWith(`${id}=`));
+    const end = ids.length ? Math.max(...ids.map((id) => id.length)) : line.indexOf("=");
+    if (end < 0) return { id: line };
+    const name = line.slice(end + 1).trim();
+    return name ? { id: line.slice(0, end).trim(), name } : { id: line.slice(0, end).trim() };
+  });
 }
 
 // One row per label definition; ``definition`` fills it, and settings the row cannot show (sources) are kept.
@@ -178,7 +197,8 @@ function addLabelRow(container, definition = null) {
   if (definition) {
     field("key").value = definition.key;
     field("description").value = definition.description || "";
-    field("values").value = (definition.values || []).map((choice) => choice.name ? `${choice.id}=${choice.name}` : choice.id).join(", ");
+    field("values").value = (definition.values || []).map(valueLine).join("\n");
+    row.dataset.values = JSON.stringify(definition.values || []);
     field("required").checked = Boolean(definition.required);
     field("strict").checked = Boolean(definition.strict);
     if (definition.sources) row.dataset.sources = JSON.stringify(definition.sources);
@@ -193,10 +213,7 @@ function readLabels(container) {
     const label = { key: field("key").value.trim() };
     const description = field("description").value.trim();
     if (description) label.description = description;
-    const values = field("values").value.split(",").map((item) => item.trim()).filter(Boolean).map((item) => {
-      const [id, ...name] = item.split("=");
-      return name.length && name.join("=").trim() ? { id: id.trim(), name: name.join("=").trim() } : { id: id.trim() };
-    });
+    const values = readValues(field("values").value, JSON.parse(row.dataset.values || "[]"));
     if (values.length) label.values = values;
     if (field("required").checked) label.required = true;
     if (field("strict").checked) label.strict = true;
@@ -254,18 +271,22 @@ async function makeDefault(event) {
 
 // Tools
 
+// The models to choose from, and what to tell the user when there are none; a failure is tried again next time.
 async function models() {
+  if (state.signedOut) return [[], "Sign in to choose a model; the gateway lists the models you may use.", "note"];
   if (state.models === null) {
-    try { state.models = (await api("/models")).map((model) => model.id); } catch (error) { state.models = []; }
+    try { state.models = (await api("/models")).map((model) => model.id); } catch (error) {
+      return [[], `The list of models could not be loaded: ${error.message}`, "error"];
+    }
   }
-  return state.models;
+  return [state.models, state.models.length ? null : "The gateway lists no models that you may use.", "note"];
 }
 
 async function loadTools() {
   await busy(null, async () => {
-    const [tools, available] = await Promise.all([api("/tools", { profile: false }), models()]);
+    const [tools, [available, problem, kind]] = await Promise.all([api("/tools", { profile: false }), models()]);
     $("#tool-list").replaceChildren(...tools.map((tool) => toolCard(tool, available)));
-    if (!available.length) show("Sign in to choose a model; the gateway lists the models you may use.", "note");
+    if (problem) show(problem, kind);
   });
 }
 
@@ -335,6 +356,7 @@ async function loadLabels() {
   if (!document_.labels.length) {
     $("#label-values").append(element("tr", {}, [element("td", { colSpan: 3, className: "hint", textContent: "No labels are defined for this profile." })]));
   }
+  showInclude();
   $("#repository-state").textContent = document_.complete
     ? "Requests from this folder carry these labels."
     : document_.message || "Requests from this folder are blocked until the required labels have values.";
@@ -349,10 +371,16 @@ function labelRow(label, definition) {
         value: choice.id, textContent: choice.name ? `${choice.name} (${choice.id})` : choice.id, selected: choice.id === label.value,
       })),
     ]);
+    // Without its own entry the current value would show, and be saved, as "No value".
+    if (label.value && !definition.values.some((choice) => choice.id === label.value)) {
+      input.append(element("option", { value: label.value, textContent: `${label.value} (not in the list)`, selected: true }));
+    }
   } else {
     input = element("input", { name: label.key, value: label.value || "", placeholder: label.description || "No value" });
   }
   input.dataset.original = label.value || "";
+  // A value saved only for the user, which a .vkm file may set too.
+  input.dataset.personal = String(label.source === "local" && (!definition.sources || definition.sources.includes("file")));
   input.setAttribute("aria-label", label.key);
   const name = element("td", {}, [element("span", { textContent: label.key })]);
   if (label.required) name.append(element("span", { className: "required", textContent: "required" }));
@@ -360,17 +388,36 @@ function labelRow(label, definition) {
   return element("tr", {}, [name, element("td", {}, [input]), element("td", { className: "tag", textContent: label.source ? SOURCES[label.source] || label.source : "–", title: label.detail || "" })]);
 }
 
+// The labels to save: the values the user changed and, if asked for, the personal ones for the team's .vkm file.
+function labelsToSave(inputs, shared, include) {
+  const labels = {};
+  for (const { name, value: typed, dataset } of inputs) {
+    const value = typed.trim();
+    const changed = value !== dataset.original && (value || shared);
+    if (changed || (shared && include && dataset.personal === "true")) labels[name] = value;
+  }
+  return labels;
+}
+
+const labelInputs = () => [...document.querySelectorAll("#label-values [name]")];
+
+// Offers to share the personal values only where that does something.
+function showInclude() {
+  const form = $("#labels-form");
+  const offered = form.elements.kind.value === "shared" && labelInputs().some((input) => input.dataset.personal === "true");
+  $("#include").hidden = !offered;
+  if (!offered) form.elements.include.checked = false;
+}
+
 async function saveLabels(event) {
   event.preventDefault();
   const form = event.target;
   const shared = form.elements.kind.value === "shared";
-  const labels = {};
-  for (const input of form.querySelectorAll("#label-values [name]")) {
-    const value = input.value.trim();
-    if (value !== input.dataset.original && (value || shared)) labels[input.name] = value;
-  }
+  const labels = labelsToSave(labelInputs(), shared, form.elements.include.checked);
   await busy(form.querySelector('[type="submit"]'), async () => {
-    if (!Object.keys(labels).length) throw new Error("Change a value first.");
+    if (!Object.keys(labels).length) {
+      throw new Error($("#include").hidden ? "Change a value first." : "Change a value first, or tick \"Include the values saved only for me\".");
+    }
     const binding = await api("/repository/bind", {
       method: "POST", body: { directory: state.folder, labels, shared, replace: form.elements.replace.checked },
     });
@@ -435,6 +482,7 @@ async function start() {
   $("#up").addEventListener("click", () => busy(null, () => openFolder(state.listing.parent)));
   $("#home").addEventListener("click", () => busy(null, () => openFolder(state.listing.home)));
   $("#labels-form").addEventListener("submit", saveLabels);
+  for (const kind of document.querySelectorAll('#labels-form [name="kind"]')) kind.addEventListener("change", showInclude);
   $("#unbind").addEventListener("click", unbind);
   selectTab("account");
   busy(null, loadProfiles);
