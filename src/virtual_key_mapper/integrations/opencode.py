@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from ..adapters import Api, IntegrationContext
 from ..errors import CredentialError
@@ -164,6 +164,9 @@ class OpenCode:
         }
 
     # Launch
+
+    def directory(self, args: Sequence[str], start: Path) -> Path:
+        return start
 
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,

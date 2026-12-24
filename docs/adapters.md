@@ -80,7 +80,8 @@ with `expires_at=None`.
 ## A tool
 
 Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)`,
-`command(context, attribution, args, model)` and `launch(...)`, and add it to
+`command(context, attribution, args, model)`, `launch(...)` and `directory(args, start)` (the folder
+the tool works in, when an argument such as Codex's `-C` names another than `start`), and add it to
 `INTEGRATIONS`. Use only the `IntegrationContext` (profile, gateway, `cli_command(...)` for
 helper commands, the configuration folder, the effective label configuration `labels`) and the
 resolved labels (`Attribution`); get URLs from `context.gateway.endpoint(...)`, headers from

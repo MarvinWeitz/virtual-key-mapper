@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Mapping, Sequence
 
 from . import __version__
 from .adapters import IntegrationContext
@@ -16,8 +16,8 @@ from .labels import (
 )
 from .profiles import Profile, ProfileStore, default_home, with_label, with_output, without_label
 from .integrations.common import (
-    ATTRIBUTION_VARIABLE, HEADER_PREFIX, header_environment, header_variable, launch_labels,
-    require_attribution_environment, require_current_attribution,
+    ATTRIBUTION_VARIABLE, DIRECTORY_VARIABLE, HEADER_PREFIX, header_environment, header_variable, launch_labels,
+    require_attribution_environment, require_current_attribution, working_directory,
 )
 from .registry import AUTH, GATEWAYS, INTEGRATIONS, auth_for, gateway_for, gateway_outputs
 from .repositories import RepositoryStore, find_checkout
@@ -267,7 +267,7 @@ def _require_attribution(context: Context) -> None:
     The tool runs this command in the folder it was started in, with the variables it sends.
     """
     require_attribution_environment(os.environ)
-    directory = _directory(context.args)
+    directory = working_directory(os.environ, _directory(context.args))
     checkout = find_checkout(directory)
     attribution = context.resolve(directory, checkout, launch_labels(os.environ), "ignore")
     if attribution.missing:
@@ -343,17 +343,30 @@ def labels_values(context: Context) -> None:
         notify(f"{len(choices)} value(s) from the gateway's catalogue. Visibility is not authorization.")
 
 
-def _print_environment(context: Context, shell: str) -> None:
-    """Statements setting the header variables for this directory, or unsetting them; never fails the shell."""
+def _no_profile_yet(context: Context) -> bool:
+    """The shell hook is installed, but vkm is not set up: nothing to report on every new terminal."""
+    if context.args.profile is not None:
+        return False
     try:
-        directory = _directory(context.args)
-        attribution = context.resolve(directory, find_checkout(directory), _show_explicit(context), "ignore")
-        values = header_environment(context.integration(), attribution)
+        active, profiles = context.store.list()
+    except CredentialError:
+        return False
+    return active is None and not profiles
+
+
+def _label_environment(
+    context: Context, folder: Callable[[], Path], explicit: Callable[[], Mapping[str, str | None]],
+) -> dict[str, str | None]:
+    """The header variables for a folder, or all of them unset (None) when it has no complete labels; never raises."""
+    try:
+        directory = folder()
+        attribution = context.resolve(directory, find_checkout(directory), explicit(), "ignore")
+        return header_environment(context.integration(), attribution)
     except Exception as error:  # noqa: BLE001 - whatever failed, no other folder's labels may stay set.
         # Missing required labels unset everything quietly, like a folder without labels on every cd.
         if not isinstance(error, CredentialError):
             notify("vkm: the labels for this directory could not be resolved; run 'vkm repo show'.")
-        elif not isinstance(error, MissingLabelsError):
+        elif not isinstance(error, MissingLabelsError) and not _no_profile_yet(context):
             notify(f"vkm: {error}")
         values = {}
         try:
@@ -362,20 +375,31 @@ def _print_environment(context: Context, shell: str) -> None:
             pass
         values.update({name: None for name in os.environ if re.fullmatch(HEADER_PREFIX + "[A-Z0-9_]+", name)})
         values[ATTRIBUTION_VARIABLE] = None
-    print(assignments(shell, values))
+        return values
+
+
+def codex_start(context: Context) -> int:
+    """For the shell hook: 'codex -C DIR' with DIR's labels for that process, else as the user configured Codex."""
+    codex = INTEGRATIONS["codex"]
+    arguments = _tool_arguments(context.args.codex_args)
+    start = _directory(context.args)
+    values = _label_environment(context, lambda: codex.directory(arguments, start), lambda: launch_labels(os.environ))
+    return codex.start(arguments, values, start)
 
 
 def shell_init(context: Context) -> None:
     profile = ["--profile", context.args.profile] if context.args.profile else []
-    integration = context.integration(labels=False)
+    if context.args.profile:
+        context.store.get(context.args.profile)  # A wrong name fails here; without a name, the profile may be added later.
+    command = (*IntegrationContext.cli, "--home", str(context.store.home))
     if context.args.terminal:
         if context.args.shell != "pwsh":
             raise CredentialError("--terminal is for PowerShell; other shells load the hook from their profile.")
-        _print_pwsh_terminal([*integration.cli_command("shell-init", "pwsh"), *profile])
+        _print_pwsh_terminal([*command, "shell-init", "pwsh", *profile])
         return
-    argv = [*integration.cli_command("repo", "show", "--launch", "--env", context.args.shell), *profile]
-    print(hook(context.args.shell, argv, (ATTRIBUTION_VARIABLE,)))
-    print(fresh_start(context.args.shell))
+    argv = [*command, "repo", "show", "--launch", "--env", context.args.shell, *profile]
+    print(hook(context.args.shell, argv, (ATTRIBUTION_VARIABLE, DIRECTORY_VARIABLE)))
+    print(fresh_start(context.args.shell, [*command, "codex", "start", *profile]))
 
 
 def _print_pwsh_terminal(argv: list[str]) -> None:
@@ -400,7 +424,8 @@ def _show_explicit(context: Context) -> dict[str, str | None]:
 
 def repo_show(context: Context) -> None:
     if context.args.env:
-        _print_environment(context, context.args.env)
+        values = _label_environment(context, lambda: _directory(context.args), lambda: _show_explicit(context))
+        print(assignments(context.args.env, values))
         return
     directory = _directory(context.args)
     checkout = find_checkout(directory)
@@ -466,10 +491,16 @@ def repo_unbind(context: Context) -> None:
     print(f"Removed {removed} for {json.dumps(repository)}.")
 
 
+def _tool_arguments(arguments: list[str]) -> list[str]:
+    """The arguments for the tool, without the ``--`` that ends vkm's own."""
+    return arguments[1:] if arguments and arguments[0] == "--" else arguments
+
+
 def run(context: Context) -> int:
     args = context.args
     profile = context.profile
-    directory = _directory(args)
+    arguments = _tool_arguments(args.agent_args)
+    directory = INTEGRATIONS[args.agent].directory(arguments, _directory(args))
     checkout = find_checkout(directory)
     config = context.labels
     explicit = _label_values(context, args.label, "explicit")
@@ -488,9 +519,6 @@ def run(context: Context) -> int:
         attribution = context.resolve(directory, checkout, explicit)
         if attribution.missing:
             raise missing_error(attribution, directory, checkout)
-    arguments = args.agent_args
-    if arguments and arguments[0] == "--":
-        arguments = arguments[1:]
     notify(f"Labels pinned for this process (profile {profile.name}):")
     for line in _describe_labels(config, attribution):
         notify(f"  {line}")
@@ -760,6 +788,14 @@ def parser() -> argparse.ArgumentParser:
     )
     _profile_option(guard)
     guard.set_defaults(handler=claude_guard)
+
+    codex = commands.add_parser("codex", help="Codex start used by the hook of 'shell-init'.")
+    start = codex.add_subparsers(dest="action", required=True).add_parser(
+        "start", help="Start Codex as you configured it, with the labels of the folder that -C or --cd names.",
+    )
+    _profile_option(start)
+    start.add_argument("codex_args", nargs=argparse.REMAINDER)
+    start.set_defaults(handler=codex_start)
 
     return root
 

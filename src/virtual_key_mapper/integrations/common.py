@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shlex
@@ -14,6 +15,8 @@ TOKEN_VARIABLE = "VKM_TOKEN"
 # Set with the header variables by the shell hook and 'run codex': the session's attribution was resolved.
 ATTRIBUTION_VARIABLE = "VKM_ATTRIBUTION"
 HEADER_PREFIX = "VKM_HEADER_"
+# Set for one launch whose arguments name another folder to work in: where it starts and that folder.
+DIRECTORY_VARIABLE = "VKM_WORKING_DIRECTORY"
 
 
 def set_launch_marker(env: MutableMapping[str, str], attribution: Attribution | None) -> None:
@@ -34,6 +37,23 @@ def set_launch_marker(env: MutableMapping[str, str], attribution: Attribution | 
 def launch_labels(environ: Mapping[str, str]) -> dict[str, str | None]:
     """The --label values of the launch that started this process, to resolve as explicit; {} if none or malformed."""
     return parse_launch_marker(environ.get(LAUNCH_VARIABLE))
+
+
+def set_working_directory(env: MutableMapping[str, str], start: Path, directory: Path) -> None:
+    """Record for the token command that a tool started in ``start`` works in ``directory``; drop an inherited record."""
+    if directory != start:
+        env[DIRECTORY_VARIABLE] = json.dumps([str(start), str(directory)])
+    else:
+        env.pop(DIRECTORY_VARIABLE, None)
+
+
+def working_directory(environ: Mapping[str, str], start: Path) -> Path:
+    """The folder whose labels apply to a tool started in ``start``; a record of another start does not count."""
+    try:
+        started, directory = json.loads(environ.get(DIRECTORY_VARIABLE, ""))
+        return Path(directory) if started == str(start) else start
+    except (ValueError, TypeError, RecursionError):
+        return start
 
 
 def child_environment(context: IntegrationContext, attribution: Attribution | None) -> dict[str, str]:

@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
 from .labels import Attribution, Choice, LabelConfig, Output
 from .profiles import Profile
@@ -107,6 +107,9 @@ class Integration(Protocol):
 
     def remove(self, context: IntegrationContext) -> list[str]:
         """Undo ``setup``, keeping unrelated configuration."""
+
+    def directory(self, args: Sequence[str], start: Path) -> Path:
+        """The folder a launch with these arguments works in, whose labels apply; ``start`` unless they name another."""
 
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,

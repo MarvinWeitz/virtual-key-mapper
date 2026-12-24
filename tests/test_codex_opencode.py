@@ -16,7 +16,7 @@ from virtual_key_mapper.adapters import Credential, IntegrationContext
 from virtual_key_mapper.cli import main
 from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.integrations.codex import Codex, config_path as codex_config
-from virtual_key_mapper.integrations.common import ATTRIBUTION_VARIABLE, header_variable
+from virtual_key_mapper.integrations.common import ATTRIBUTION_VARIABLE, DIRECTORY_VARIABLE, header_variable
 from virtual_key_mapper.integrations.opencode import OpenCode, PLACEHOLDER_KEY, config_path as opencode_config
 from virtual_key_mapper.labels import LAUNCH_VARIABLE, MISSING_PHRASE, LabelDefinition, OutputOverride, launch_marker
 from virtual_key_mapper.profiles import Profile, ProfileStore
@@ -59,6 +59,40 @@ class CodexSetupTests(ToolTestCase):
         self.assertIn(str(self.home), provider["auth"]["args"])
         self.assertEqual(path.read_text(encoding="utf-8").count("vkm tables"), 2)
         Codex().remove(self.context)
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_setup_replaces_another_provider_only_when_asked_and_remove_puts_it_back(self):
+        path = codex_config()
+        path.parent.mkdir(parents=True)
+        original = (
+            'approval_policy = "never"\nmodel_provider = "azure" # company\n\n'
+            '[model_providers.azure]\nname = "azure"\n\n[profiles.fast]\nmodel_provider = "openai"\n'
+        )
+        path.write_text(original, encoding="utf-8")
+        with self.assertRaisesRegex(CredentialError, "azure.*--replace"):
+            Codex().setup(self.context)
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        notes = Codex().setup(self.context, replace=True)
+        self.assertTrue(any("azure" in note and "--remove" in note for note in notes), notes)
+        for _ in range(2):  # A later setup, with or without --replace, still knows the replaced line.
+            config = tomllib.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(config["model_provider"], "vkm")
+            self.assertEqual(set(config["model_providers"]), {"azure", "vkm"})
+            self.assertEqual(config["profiles"], {"fast": {"model_provider": "openai"}})
+            Codex().setup(self.context)
+        Codex().remove(self.context)
+        restored = path.read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(restored), tomllib.loads(original))
+        self.assertIn('model_provider = "azure" # company\n', restored)
+        self.assertNotIn("vkm", restored)
+
+    def test_replace_does_not_guess_when_the_provider_is_written_in_an_unusual_way(self):
+        path = codex_config()
+        path.parent.mkdir(parents=True)
+        original = 'notes = """\nmodel_provider = "x"\n"""\nmodel_provider = """\nazure"""\n'
+        path.write_text(original, encoding="utf-8")
+        with self.assertRaisesRegex(CredentialError, "remove it"):
+            Codex().setup(self.context, replace=True)
         self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def test_setup_registers_headers_that_are_switched_off(self):
@@ -301,6 +335,63 @@ class CliTests(ToolTestCase):
             self.assertEqual(self.tool_token(self.folder, environ), (0, ""))
         self.assertEqual(self.tool_token(self.folder, environ)[0], 1)
 
+    def started(self, *args, environ=None):
+        """What 'vkm codex start' or 'vkm run codex' starts from ``folder``: the command and its environment."""
+        with contextlib.chdir(self.folder), patch("virtual_key_mapper.integrations.codex.run", return_value=5) as start:
+            result, _, stderr, _ = self.call(*args, environ=environ)
+        self.assertEqual(result, 5, stderr)
+        name, command, env = start.call_args.args
+        self.assertEqual(name, "codex")
+        return command, env
+
+    def test_codex_working_in_another_folder_gets_that_folders_labels(self):
+        other = self.root / "other"
+        other.mkdir()
+        (self.folder / ".vkm").write_text('[labels]\ncustomer = "acme"\nproject = "web"\n', encoding="utf-8")
+        (other / ".vkm").write_text('[labels]\ncustomer = "other"\n', encoding="utf-8")
+        shell = self.session(self.folder)
+        for arguments in (["-C", "../other", "exec", "hi"], ["exec", "--cd", str(other)], [f"--cd={other}"], ["-C../other"]):
+            with self.subTest(arguments=arguments):
+                command, env = self.started("codex", "start", "--profile", "unit", "--", *arguments, environ=shell)
+                self.assertEqual(command, ["codex", "--no-daemon", *arguments])  # As the user configured Codex.
+                self.assertEqual(env[TAG], "customer:other")
+                self.assertEqual(self.tool_token(self.folder, env), (0, ""))
+                # Codex started again from a third folder inside that session: the record is not about it.
+                below = other / "below"
+                below.mkdir(exist_ok=True)
+                (below / ".vkm").write_text('[labels]\ncustomer = "third"\n', encoding="utf-8")
+                self.assertEqual(self.tool_token(below, env)[0], 1)
+                command, env = self.started("run", "codex", "--", *arguments, environ=shell)
+                self.assertEqual(command[-len(arguments):], arguments)
+                self.assertEqual(env[TAG], "customer:other")
+                self.assertEqual(self.tool_token(self.folder, env), (0, ""))
+        # Not an option for Codex: text after '--'. The record of an outer launch does not stay either.
+        for command in (("codex", "start"), ("run", "codex")):
+            _, env = self.started(*command, "--", "exec", "--", "-C", "../other", environ={**shell, DIRECTORY_VARIABLE: "[]"})
+            self.assertEqual(env[TAG], "customer:acme,project:web")
+            self.assertNotIn(DIRECTORY_VARIABLE, env)
+
+    def test_codex_working_in_a_folder_without_labels_keeps_no_other_labels(self):
+        (self.folder / ".vkm").write_text('[labels]\ncustomer = "acme"\n', encoding="utf-8")
+        shell = self.session(self.folder)
+        _, env = self.started("codex", "start", "--", "-C", str(self.root), environ=shell)
+        for name in (TAG, METADATA, ATTRIBUTION_VARIABLE):
+            self.assertNotIn(name, env)
+
+    def test_the_shell_hook_is_quiet_until_a_profile_exists(self):
+        (self.home / "profiles.json").unlink()
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, stdout, stderr, _ = self.call("shell-init", shell)
+                self.assertEqual((result, stderr), (0, ""))
+                self.assertIn("codex", stdout)
+        result, stdout, stderr, _ = self.call("repo", "show", "--env", "bash", "--directory", str(self.folder), environ={ATTRIBUTION_VARIABLE: "1"})
+        self.assertEqual((result, stderr), (0, ""))
+        self.assertIn(f"unset {ATTRIBUTION_VARIABLE}", stdout)
+        # A profile that was named and does not exist is still reported.
+        self.assertEqual(self.call("shell-init", "bash", "--profile", "gone")[0], 1)
+        self.assertIn("vkm: ", self.call("repo", "show", "--env", "bash", "--profile", "gone")[2])
+
     def test_repo_show_env_sets_or_unsets_the_header_variables(self):
         unset = [f"unset {TAG}", f"unset {METADATA}", f"unset {ATTRIBUTION_VARIABLE}"]
         result, stdout, stderr, _ = self.call("repo", "show", "--env", "bash", "--directory", str(self.folder))
@@ -457,10 +548,14 @@ class ShellTests(unittest.TestCase):
                 "print(assignments(shell, {'VKM_TEST_A': (Path(folder) / 'label').read_text(encoding='utf-8').strip()}))\n",
                 encoding="utf-8",
             )
-            # A stand-in codex that prints the label and its arguments: a script for POSIX shells, a .cmd for PowerShell on Windows.
+            # Stands for 'vkm codex start', which handles another folder to work in.
+            elsewhere = folder / "elsewhere.py"
+            elsewhere.write_text("import sys\nprint('elsewhere', *sys.argv[1:], sys.stdin.read())\n", encoding="utf-8")
+            # A stand-in codex that prints the label, its arguments and its input: a script for POSIX shells, a .cmd for
+            # PowerShell on Windows.
             (folder / "codex").write_text('#!/bin/sh\nprintf "%s " "$VKM_TEST_A" "$@"\ncat\n', encoding="utf-8")
             (folder / "codex").chmod(0o755)
-            (folder / "codex.cmd").write_text("@echo %VKM_TEST_A% %*\r\n", encoding="utf-8")
+            (folder / "codex.cmd").write_text('@echo %VKM_TEST_A% %*\r\n@findstr "^"\r\n', encoding="utf-8")
             path = {"PATH": str(folder) + os.pathsep + os.environ.get("PATH", "")}
             for name in ("bash", "zsh", "fish", "pwsh"):
                 with self.subTest(shell=name):
@@ -469,10 +564,10 @@ class ShellTests(unittest.TestCase):
                     argv = [sys.executable, str(labels), name]
                     if name == "bash" and os.name == "nt":
                         argv = [Path(arg).as_posix() if index < 2 else arg for index, arg in enumerate(argv)]
-                    codex = "codex exec hi" if name == "pwsh" else "echo piped | codex exec hi"
+                    codex = "echo piped | codex exec hi"
                     script = "\n".join([
                         f"cd '{one.as_posix()}'",
-                        hook(name, argv), fresh_start(name),
+                        hook(name, argv), fresh_start(name, [argv[0], elsewhere.as_posix()]),
                         {"bash": "__vkm_hook", "pwsh": "prompt | Out-Null"}.get(name, ""),
                         codex,
                         # The labels change in the same folder, then the folder changes without a prompt (a script).
@@ -480,10 +575,14 @@ class ShellTests(unittest.TestCase):
                         codex,
                         f"cd '{two.as_posix()}'",
                         codex,
+                        "echo piped | codex exec -C one hi", "echo piped | codex --cd=one", "echo piped | codex --cd one -c a=b",
+                        "echo piped | codex -c a=b",
                     ])
-                    piped = [] if name == "pwsh" else ["piped"]
                     self.assertEqual(self.run_shell(name, script, path).split(), [
-                        word for label in ("first", "changed", "second") for word in (label, "--no-daemon", "exec", "hi", *piped)
+                        *(word for label in ("first", "changed", "second") for word in (label, "--no-daemon", "exec", "hi", "piped")),
+                        "elsewhere", "--", "exec", "-C", "one", "hi", "piped", "elsewhere", "--", "--cd=one", "piped",
+                        "elsewhere", "--", "--cd", "one", "-c", "a=b", "piped",
+                        "second", "--no-daemon", "-c", "a=b", "piped",
                     ])
 
     def test_hooks_unset_the_attribution_variable_when_the_command_fails(self):

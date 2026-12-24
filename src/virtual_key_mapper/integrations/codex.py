@@ -4,13 +4,14 @@ Codex has no per-repository way to set provider headers (project config may not 
 attribution header values come from environment variables (one per header, unset when the header is
 omitted), set per directory and at each start by ``shell-init`` or by ``run codex`` together with
 ``VKM_ATTRIBUTION=1``. The token command is called with ``--require-attribution-env`` and refuses without
-that variable, or when the values are not the current ones of the folder Codex was started in. Codex
-then sends the request without a credential, which the gateway rejects: nothing goes through without
-its labels. Setup lists every header the adapter can send, so later changes to the label definitions or
-outputs need no new setup. Codex reruns the command every ``refresh_interval_ms`` and once after a 401.
+that variable, or when the values are not the current ones of the folder Codex was started in (or works
+in with ``-C``, see ``common.working_directory``). Codex then sends the request without a credential,
+which the gateway rejects: nothing goes through without its labels. Setup lists every header the adapter
+can send, so later changes to the label definitions or outputs need no new setup. Codex reruns the
+command every ``refresh_interval_ms`` and once after a 401.
 
-Both must come from the session's own environment. Interactive Codex (0.162+) otherwise runs sessions
-in a shared background daemon that keeps the environment of the terminal that started it: requests
+Both must come from the session's own environment. Interactive Codex otherwise runs sessions in
+a shared background daemon that keeps the environment of the terminal that started it: requests
 then carry no labels, or another folder's. So ``run codex`` and the shell hook start Codex with
 ``--no-daemon``, and setup turns off ``features.daemon_auto_start``.
 """
@@ -20,13 +21,13 @@ import os
 import re
 import tomllib
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, MutableMapping, Sequence
 
 from ..adapters import Api, IntegrationContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..profiles import atomic_write_text
-from .common import header_environment, header_variable, run, set_launch_marker
+from .common import header_environment, header_variable, run, set_launch_marker, set_working_directory
 
 PROVIDER = "vkm"
 REQUIRE_ENV = "--require-attribution-env"
@@ -34,6 +35,7 @@ _TOP = ("# >>> vkm: managed by 'vkm setup codex' >>>", "# <<< vkm <<<")
 _TABLES = ("# >>> vkm tables: managed by 'vkm setup codex' >>>", "# <<< vkm tables <<<")
 _CLEARED = ("OPENAI_API_KEY", "OPENAI_BASE_URL")
 NO_DAEMON = "--no-daemon"
+_REPLACED = "# Replaced by 'vkm setup codex --replace'; '--remove' puts it back: "
 
 
 def config_path(environ: Mapping[str, str] | None = None) -> Path:
@@ -47,11 +49,41 @@ def _without_blocks(text: str) -> str:
     return text.strip("\n") + "\n" if text.strip() else ""
 
 
+def _replaced_line(text: str) -> str | None:
+    """The user's model_provider line that an earlier 'setup --replace' keeps in the managed block."""
+    found = re.search(rf"^{re.escape(_REPLACED)}(.*)$", text, flags=re.MULTILINE)
+    return found[1] if found else None
+
+
+def _take_provider_line(text: str, parsed: dict) -> tuple[str, str] | None:
+    """``text`` without its top-level model_provider line, and that line; None when it is not on one line of its own."""
+    expected = {key: value for key, value in parsed.items() if key != "model_provider"}
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if not re.match(r"""\s*["']?model_provider["']?\s*=""", line):
+            continue
+        remaining = "\n".join(lines[:index] + lines[index + 1:])
+        try:
+            if tomllib.loads(remaining) == expected:  # Not the same key in a table, or text inside a string.
+                return remaining, line.strip()
+        except (tomllib.TOMLDecodeError, RecursionError):
+            continue
+    return None
+
+
 def _toml(value) -> str:
     """A TOML value; JSON strings and arrays of strings are valid TOML."""
     if isinstance(value, dict):
         return "{ " + ", ".join(f"{json.dumps(key)} = {_toml(item)}" for key, item in value.items()) + " }"
     return json.dumps(value)
+
+
+def _apply(env: MutableMapping[str, str], values: Mapping[str, str | None]) -> None:
+    for name, value in values.items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
 
 
 class Codex:
@@ -76,6 +108,32 @@ class Codex:
 
     # Launch
 
+    def directory(self, args: Sequence[str], start: Path) -> Path:
+        """The folder Codex works in: the last ``-C``/``--cd`` before ``--``, otherwise where it starts."""
+        chosen, expected = None, False
+        for arg in args:
+            if expected:
+                chosen, expected = arg, False
+            elif arg == "--":
+                break
+            elif arg in ("-C", "--cd"):
+                expected = True
+            elif arg.startswith("--cd="):
+                chosen = arg.removeprefix("--cd=")
+            elif arg.startswith("-C"):
+                chosen = arg.removeprefix("-C").removeprefix("=")
+        try:
+            return (start / chosen).resolve() if chosen else start
+        except (OSError, RuntimeError):
+            raise CredentialError("Cannot resolve the folder given with -C.") from None
+
+    def start(self, args: list[str], values: Mapping[str, str | None], start: Path) -> int:
+        """For the shell hook: Codex as the user configured it, with these header variables for this process only."""
+        env = os.environ.copy()
+        _apply(env, values)
+        set_working_directory(env, start, self.directory(args, start))
+        return run(self.name, ["codex", NO_DAEMON, *args], env)
+
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,
     ) -> tuple[list[str], dict[str, str]]:
@@ -84,12 +142,10 @@ class Codex:
             env.pop(name, None)
         # Header values come from the environment so they never reach argv; the token is never passed.
         # Inherited ones (another folder's shell hook) are unset when this launch omits them.
-        for name, value in header_environment(context, attribution).items():
-            if value is None:
-                env.pop(name, None)
-            else:
-                env[name] = value
+        _apply(env, header_environment(context, attribution))
         set_launch_marker(env, attribution)
+        start = Path.cwd().resolve()
+        set_working_directory(env, start, self.directory(args, start))
         settings = {"model_provider": PROVIDER}
         for key, value in self.provider(context).items():
             if isinstance(value, dict):
@@ -142,15 +198,21 @@ class Codex:
     def setup(self, context: IntegrationContext, model: str | None = None, replace: bool = False) -> list[str]:
         path = config_path()
         original, rest, parsed = self._read(path)
+        replaced = _replaced_line(original or "")
+        notes = []
         if parsed.get("model_provider") not in (None, PROVIDER):
-            raise CredentialError(
-                f"{path} already selects model_provider {json.dumps(parsed['model_provider'])}; "
-                "remove that line, then rerun setup."
-            )
+            selected = json.dumps(parsed["model_provider"])
+            if not replace:
+                raise CredentialError(f"{path} already selects model_provider {selected}; rerun with --replace to replace it.")
+            taken = _take_provider_line(rest, parsed)
+            if taken is None:
+                raise CredentialError(f"{path} selects model_provider {selected} in an unusual way; remove it, then rerun setup.")
+            rest, replaced = taken
+            rest = rest if rest.strip() else ""
+            notes.append(f"Replaced model_provider {selected}; 'vkm setup codex --remove' puts it back.")
         if PROVIDER in parsed.get("model_providers", {}):
             raise CredentialError(f"{path} already defines [model_providers.{PROVIDER}] outside the managed block.")
-        top = [f"model_provider = {json.dumps(PROVIDER)}"]
-        notes = []
+        top = [*([_REPLACED + replaced] if replaced else []), f"model_provider = {json.dumps(PROVIDER)}"]
         features = parsed.get("features")
         if features is None:
             top.append("features.daemon_auto_start = false")
@@ -183,8 +245,11 @@ class Codex:
 
     def remove(self, context: IntegrationContext) -> list[str]:
         path = config_path()
-        original, rest, _ = self._read(path)
+        original, rest, parsed = self._read(path)
         if original is None or not any(marker in original for marker in (_TOP[0], _TABLES[0])):
             return [f"{path} has no vkm configuration."]
+        replaced = _replaced_line(original)
+        if replaced and "model_provider" not in parsed:
+            rest = replaced + "\n" + rest
         self._write(path, rest, original)
         return [f"Removed the vkm configuration from {path}."]
