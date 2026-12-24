@@ -92,10 +92,10 @@
     "package": "tsc -p . && node -e \"require('node:fs').copyFileSync('../CHANGELOG.md', 'CHANGELOG.md')\" && vsce package --no-dependencies --out vkm.vsix"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.12",
     "@types/vscode": "1.104.0",
     "@vscode/test-electron": "3.1.0",
-    "@vscode/vsce": "4.1.0",
+    "@vscode/vsce": "4.1.1",
     "typescript": "7.0.2"
   }
 }
