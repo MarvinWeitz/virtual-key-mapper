@@ -247,7 +247,9 @@ extension recognise. With no labels defined at all, requests carry only the repo
 `--label` values only). The resolver never reads it: only the Claude guard and the OpenCode
 plugin (through `repo show --launch`) treat it as explicit, so a session started with `run --label`
 keeps its labels without the marker becoming a way to set labels for everything. A malformed
-marker counts as absent.
+marker counts as absent. `run claude` also passes its profile in `VKM_LAUNCH_PROFILE`: the hook of
+`setup claude` names the profile it was set up with, and the guard checks the launched one instead
+while the session uses that profile's gateway.
 
 Repository identity (`repositories.repository_identity`) normalizes Git remotes so HTTPS and
 SSH forms of one repository match: credentials, ports and `.git` removed, host and path
@@ -450,21 +452,26 @@ Claude Code reads `~/.claude/settings.json`, project `.claude/settings.json` and
 `.claude/settings.local.json`, reloads them live, and is shared by the CLI and the official
 VS Code extension. `setup claude` writes into the user settings:
 
-- `apiKeyHelper`: `<python> -I -m virtual_key_mapper --home <folder> token --profile P`.
-  Claude runs it on its cache interval (5 minutes) and after a 401, so long sessions renew.
+- `apiKeyHelper`: `<python> -I -m virtual_key_mapper --home <folder> token --profile P
+  --require-claude-gateway`. Claude runs it on its cache interval (5 minutes) and after a 401, so
+  long sessions renew. The option refuses the token where the folder's settings send requests
+  elsewhere (see below).
   `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` would take precedence, so setup warns about them.
 - `env.ANTHROPIC_BASE_URL`: the gateway's Anthropic endpoint; optionally `model`.
 - `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`: at each start Claude asks the gateway's
   `/v1/models` with the helper's token and adds the models the key may use to `/model`. A value
   the user set (such as `0`) is kept; `vkm run claude` sets it too unless the environment does.
-- A `UserPromptSubmit` hook: `vkm claude guard --profile P`.
+- A `UserPromptSubmit` hook: `vkm claude guard --profile P || exit 2`, with `timeout: 30` and
+  `onFailure: "block"`.
 
 Claude has no way to compute request headers per request; the only source is
 `ANTHROPIC_CUSTOM_HEADERS` in settings. The guard therefore manages a local settings file:
 
 ```mermaid
 flowchart TD
-    A[Prompt submitted] --> B[Resolve the labels,<br/>the launch marker's as explicit]
+    A[Prompt submitted] --> G{Session uses<br/>the gateway?}
+    G -- "no, the folder's settings<br/>name another address" --> Z[Block: name the file]
+    G -- yes --> B[Resolve the labels,<br/>the launch marker's as explicit]
     B --> C{Required labels<br/>without a value?}
     C -- yes --> X[Remove our headers from the local file;<br/>block: how to set the labels]
     C -- no --> D{Session's headers equal<br/>the computed ones?}
@@ -490,11 +497,37 @@ setting it, so stale headers must not let a folder with missing labels through.
 On Windows Claude Code runs hooks through Git Bash. The helper and hook commands therefore
 quote every argument in double quotes with forward slashes (valid in both cmd and bash) and
 refuse paths with characters either shell would expand. This was found by the live test with
-the real Claude binary: unquoted backslashes made the hook fail, and a failing hook does not
-block the prompt.
+the real Claude binary: unquoted backslashes made the hook fail. Without Git Bash Claude Code uses
+PowerShell, which cannot run the quoted command, so every prompt is blocked.
 
-`run claude` passes the same settings with `--settings` (which outranks the files) and removes
-inherited static credentials from the child environment.
+**A check that fails blocks.** Claude Code lets the prompt through when a hook fails, cannot start or
+takes longer than its time limit; only exit status 2 or a printed decision blocks. Three things
+close that gap:
+
+- The guard blocks by itself after 25 seconds, before Claude Code's limit of 30.
+- `|| exit 2` blocks when the command cannot start or crashes, for example when the Python that
+  vkm was installed with is gone. This works in every Claude Code version.
+- `onFailure: "block"` (Claude Code 2.1.295) also covers the time limit itself. Older versions
+  ignore it.
+
+**The key stays with the gateway.** A repository's `.claude/settings.json` outranks the user's
+settings. It can set another `ANTHROPIC_BASE_URL`, or switch to a provider such as Bedrock
+(`CLAUDE_CODE_USE_BEDROCK`) with its own address, and Claude Code then sends the helper's token
+there. The guard alone cannot prevent that, because the model list at startup uses the token before
+any prompt. So both check it:
+
+- The key helper gives no token when the settings of the folder Claude started in choose another
+  address or provider. Claude Code does not pass those values to the helper, so it reads the files:
+  `.claude/settings.json` in that folder, and `.claude/settings.local.json` there, at the Git root and
+  at the main checkout's root of a linked worktree.
+- The guard blocks the prompt when the session's own environment shows another address, or a
+  provider that the folder's settings switched on. A provider the user switched on themselves is their
+  choice. Claude Desktop always uses Anthropic's own address and never asks for the token, so the
+  guard lets that pass unless the folder's settings chose it.
+
+`run claude` passes the same settings with `--settings`, which outranks the files, and removes
+inherited static credentials from the child environment. Empty values for the providers and static
+credentials undo what the repository's settings set, so a launched session always uses the gateway.
 
 ### Codex
 
@@ -607,9 +640,9 @@ for one-off launches and overrides.
 - Credentials exist only in the OS vault (locally) and as short-lived access tokens in the
   processes that use them. No credential is written to a file, a command line or a log.
 - The gateway is trusted configuration; repository content cannot redirect credentials:
-  endpoints are pinned to the gateway origin, the OpenCode plugin checks the base URL, Codex
-  forbids providers in project configuration, and rules URLs only get the credential on the
-  gateway's own origin.
+  endpoints are pinned to the gateway origin, the OpenCode plugin checks the base URL, the Claude
+  key helper and guard check the address the folder's settings choose, Codex forbids providers in
+  project configuration, and rules URLs only get the credential on the gateway's own origin.
 - Labels are client-side attribution. They can be omitted or chosen freely by anyone with a
   valid sign-in (`strict` only stops mistakes); enforcing allowed values needs a gateway-side
   policy (for LiteLLM an `async_pre_call_hook` validating the tags against the user's or team's

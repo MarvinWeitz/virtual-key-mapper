@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Sequence
 
@@ -19,6 +20,7 @@ from .integrations.common import (
     ATTRIBUTION_VARIABLE, HEADER_PREFIX, header_environment, header_variable, launch_labels,
     require_attribution_environment,
 )
+from .integrations.claude import GUARD_SECONDS, PROFILE_VARIABLE, REQUIRE_GATEWAY
 from .registry import AUTH, GATEWAYS, INTEGRATIONS, auth_for, gateway_for, gateway_outputs
 from .repositories import RepositoryStore, find_checkout
 from .resolve import load_config, missing_error
@@ -265,6 +267,8 @@ def token(context: Context) -> None:
     if context.args.require_attribution_env:
         # For tools that send the label headers from environment variables (Codex): no labels, no credential.
         require_attribution_environment(os.environ)
+    if context.args.require_claude_gateway:
+        CLAUDE.require_gateway(context.integration(labels=False), _directory(context.args), os.environ)
     if not context.args.json:
         print(context.token())
         return
@@ -517,11 +521,40 @@ def setup_tool(context: Context) -> None:
         print(note)
 
 
+def _launched(context: Context) -> Context:
+    """The profile that 'run claude' started this session with, while the session uses its gateway; else the hook's."""
+    name = os.environ.get(PROFILE_VARIABLE)
+    if not name or name == context.args.profile:
+        return context
+    launched = Context(context.store, argparse.Namespace(**{**vars(context.args), "profile": name}))
+    try:
+        return launched if CLAUDE.uses_gateway(launched.integration(labels=False), os.environ) else context
+    except CredentialError:  # For example, the profile was removed since.
+        return context
+
+
+def _block(reason: str) -> None:
+    print(json.dumps({"decision": "block", "reason": reason}), flush=True)
+
+
+def _guard_expired() -> None:
+    """Block and leave at once: Claude Code lets a prompt through when its hook takes too long."""
+    _block(
+        f"vkm could not check the labels within {GUARD_SECONDS} seconds, so nothing was sent. Send the prompt again; "
+        "if this repeats, run 'vkm repo show' to see what is slow."
+    )
+    os._exit(0)
+
+
 def claude_guard(context: Context) -> None:
     """UserPromptSubmit hook: print a block decision unless the prompt will carry the right labels.
 
-    Fails closed: any error blocks the prompt with its message instead of letting it through without labels.
+    Fails closed: any error, or taking too long, blocks the prompt with its message instead of letting it
+    through without labels.
     """
+    limit = threading.Timer(GUARD_SECONDS, _guard_expired)
+    limit.daemon = True
+    limit.start()
     try:
         data = json.loads(sys.stdin.read(1_048_576) or "{}")
     except (ValueError, RecursionError):
@@ -529,6 +562,7 @@ def claude_guard(context: Context) -> None:
     # Claude reads local settings for the directory it started in, which the payload's cwd leaves after a cd.
     cwd = os.environ.get("CLAUDE_PROJECT_DIR") or (data.get("cwd") if isinstance(data, dict) else None)
     try:
+        context = _launched(context)
         directory = Path(cwd).resolve() if isinstance(cwd, str) and cwd else Path.cwd().resolve()
         checkout = find_checkout(directory)
         # A session that 'run claude --label' started passes with its own labels: the launch marker is explicit.
@@ -538,8 +572,9 @@ def claude_guard(context: Context) -> None:
         reason = f"vkm: {error}"
     except Exception:  # noqa: BLE001 - a crashing guard must not let the prompt through.
         reason = "vkm could not check the labels for this prompt; run 'vkm repo show'."
+    limit.cancel()
     if reason is not None:
-        print(json.dumps({"decision": "block", "reason": reason}))
+        _block(reason)
 
 
 def _profile_option(command: argparse.ArgumentParser) -> None:
@@ -632,6 +667,10 @@ def parser() -> argparse.ArgumentParser:
         "--require-attribution-env", action="store_true",
         help=f"Refuse unless {ATTRIBUTION_VARIABLE} is set, i.e. the session's labels were resolved "
         "(for tools reading the label headers from the environment).",
+    )
+    command.add_argument(
+        REQUIRE_GATEWAY, action="store_true",
+        help="For Claude Code's key helper: refuse when this folder's Claude settings send requests elsewhere than to the gateway.",
     )
     command.set_defaults(handler=token)
     command = commands.add_parser("shell-init", help="Print a shell profile hook that sets the label headers per directory.")

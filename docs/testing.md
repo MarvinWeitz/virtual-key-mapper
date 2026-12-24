@@ -5,7 +5,7 @@
 | Job | Systems | What it proves |
 | --- | --- | --- |
 | `test` | Windows, macOS, Linux; Python 3.11 and 3.13 | The Python suite with fakes: sign-in, renewal, label definitions, resolution and formats, tool setup, shells generation. |
-| `live` | Windows, macOS, Linux | The real agents (Claude Code, Codex, OpenCode, pinned in `ci/agents`) against a local fake gateway: credentials renew through the CLI, requests carry the labels' headers, folders with a missing required label send nothing. The shell hooks run in bash, zsh, fish (not Windows) and PowerShell. |
+| `live` | Windows, macOS, Linux | The real agents (Claude Code, Codex, OpenCode, pinned in `ci/agents`) against a local fake gateway: credentials renew through the CLI, requests carry the labels' headers, folders with a missing required label send nothing, a label check that fails or takes too long blocks the prompt, and a repository's settings cannot redirect the credential. The shell hooks run in bash, zsh, fish (not Windows) and PowerShell. |
 | `vault` | Windows, macOS, Linux | The real OS vault (Credential Manager, Keychain, Secret Service): sign-in, renewal by a second process, logout, sessions split across vault entries. |
 | `devcontainer` | Linux | A real dev container: the host signs in with its OS vault and answers through the companion extension's handler; inside, the main extension's relay, a forwarded profile created from the host's, and Codex and Claude Code using the relayed credential with the folder's labels; the host profile's own label definitions are copied into the container profile. No refresh token reaches the container. |
 | `vscode-extension` | Windows, macOS, Linux | Both extensions' unit tests, a real VS Code extension host with a fake CLI and gateway, and the relay against the real CLI (Linux, macOS). VSIX packages are built on Linux. |
@@ -66,6 +66,7 @@ corresponding parts, and before a release:
   works without a Claude login; a repository with a missing required label is blocked with the guard's
   message (`Required labels have no value: ...`); the launch folder in multi-root workspaces resolves
   the expected labels.
+- **Claude Code on Windows without Git Bash**: after `setup claude`, a prompt is blocked.
 - **Dev container in VS Code**: with both extensions installed, opening the container creates the forwarded
   profile with the local profile's labels and outputs (central rules in a local file give a warning
   that the organisation's label definitions are missing); a second window on the same container takes

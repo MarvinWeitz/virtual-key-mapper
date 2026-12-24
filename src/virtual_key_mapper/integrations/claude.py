@@ -5,6 +5,9 @@ credential itself; ``env.ANTHROPIC_BASE_URL`` points at the gateway, and
 ``env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`` lets ``/model`` list the gateway's models; a
 ``UserPromptSubmit`` hook runs ``vkm claude guard`` before every prompt.
 
+A repository's own Claude settings outrank the user's and can name another address. The helper then
+gives no credential (Claude already uses it at startup, to list the models), and the guard blocks.
+
 Per repository: the guard writes the gateway's attribution headers to ``.claude/settings.local.json``
 (``env.ANTHROPIC_CUSTOM_HEADERS``), which Claude reloads live, and blocks prompts that would be sent
 without the folder's labels. Claude reads that file at the Git root, except on Windows and outside
@@ -17,23 +20,34 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 from ..adapters import Api, IntegrationContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..profiles import atomic_write_text
-from ..repositories import Checkout
+from ..repositories import Checkout, checkout_roots
 from ..resolve import missing_error
 from .common import attribution_headers, run, set_launch_marker, shell_command
 
+SHARED_SETTINGS = Path(".claude") / "settings.json"
 LOCAL_SETTINGS = Path(".claude") / "settings.local.json"
+# The profile 'run claude' uses. The hook of 'setup claude' names its own profile and checks this one instead.
+PROFILE_VARIABLE = "VKM_LAUNCH_PROFILE"
+REQUIRE_GATEWAY = "--require-claude-gateway"
+# The guard's own time limit, after which it blocks, and the hook's, after which Claude Code stops it.
+GUARD_SECONDS, HOOK_SECONDS = 25, 30
 _MARKER = "virtual_key_mapper"
 # Claude Code then lists the gateway's models (GET /v1/models with the helper's token) in /model.
 DISCOVERY = "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"
-_CLEARED = (
-    "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
-    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+_ADDRESS = "ANTHROPIC_BASE_URL"
+_ANTHROPIC = "https://api.anthropic.com"
+# Each sends requests, and the helper's credential, to that provider's own address variable instead.
+_PROVIDERS = (
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 )
+_CLEARED = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", *_PROVIDERS)
 
 
 def _claude_headers(existing: str, headers: dict[str, str], replaced: set[str] | None = None) -> str:
@@ -89,6 +103,30 @@ def _read_json(path: Path) -> tuple[str | None, dict]:
     return raw, value
 
 
+def _folder_environment(path: Path) -> dict:
+    """The ``env`` of a settings file in the folder.
+
+    Claude ignores a file that is not valid JSON (for example with comments), so it only counts, as an
+    error, when it mentions an address or provider.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except (OSError, UnicodeError):
+        raise CredentialError(f"Cannot read {path}, so the address Claude Code would use is unknown.") from None
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        value = None
+    env = value.get("env", {}) if isinstance(value, dict) else None
+    if isinstance(env, dict):
+        return env
+    if any(name in raw for name in (_ADDRESS, *_PROVIDERS)):
+        raise CredentialError(f"{path} is not valid, so the address Claude Code would use is unknown; fix it first.")
+    return {}
+
+
 def _write_json(path: Path, value: dict, original: str | None, follow_symlinks: bool = False) -> None:
     """Replace ``path`` atomically, keeping its permissions, unless someone changed it since it was read."""
     try:
@@ -112,6 +150,23 @@ def _our_hook(entry: object) -> bool:
     return isinstance(entry, dict) and any(
         isinstance(hook, dict) and _ours(hook.get("command")) for hook in entry.get("hooks", [])
     )
+
+
+def _same_address(value: object, address: str) -> bool:
+    return isinstance(value, str) and value.rstrip("/") == address.rstrip("/")
+
+
+def _switched_on(value: object) -> bool:
+    return value is not None and str(value).strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _host(value: object) -> str:
+    """The host of an address for messages; never the rest, which may hold a credential."""
+    try:
+        host = urlsplit(value or _ANTHROPIC).hostname if isinstance(value, str | None) else None
+    except ValueError:
+        host = None
+    return json.dumps(host[:200]) if host else "another address"
 
 
 def _exclude_from_git(root: Path, path: Path) -> None:
@@ -145,11 +200,17 @@ class Claude:
 
     # Settings shared by the CLI launcher and the user-level setup
 
-    def helper(self, context: IntegrationContext) -> str:
-        return shell_command(context.cli_command("token", "--profile", context.profile.name))
+    def helper(self, context: IntegrationContext, *options: str) -> str:
+        return shell_command(context.cli_command("token", "--profile", context.profile.name, *options))
 
-    def guard_command(self, context: IntegrationContext) -> str:
-        return shell_command(context.cli_command("claude", "guard", "--profile", context.profile.name))
+    def guard_hook(self, context: IntegrationContext) -> dict:
+        """The prompt hook. A check that cannot start, fails or takes too long blocks the prompt.
+
+        Claude Code lets the prompt through on any exit status but 2. ``onFailure`` (2.1.295) changes that and
+        covers the time limit too; older versions need the exit status.
+        """
+        command = shell_command(context.cli_command("claude", "guard", "--profile", context.profile.name))
+        return {"type": "command", "command": command + " || exit 2", "timeout": HOOK_SECONDS, "onFailure": "block"}
 
     # Launch
 
@@ -160,7 +221,8 @@ class Claude:
         env = os.environ.copy()
         settings = {
             "apiKeyHelper": self.helper(context),
-            "env": {"ANTHROPIC_BASE_URL": context.gateway.endpoint(Api.ANTHROPIC_MESSAGES)},
+            # The empty values undo a provider or credential that the repository's settings choose.
+            "env": {_ADDRESS: context.gateway.endpoint(Api.ANTHROPIC_MESSAGES), **dict.fromkeys(_CLEARED, "")},
         }
         # Replace every header the adapter can send: an inherited one this launch omits must not survive.
         headers = _claude_headers(
@@ -176,6 +238,7 @@ class Claude:
         for name in _CLEARED:
             env.pop(name, None)  # They would take precedence over the renewing helper.
         set_launch_marker(env, attribution)
+        env[PROFILE_VARIABLE] = context.profile.name
         return ["claude", "--settings", json.dumps(settings), *args], env
 
     def launch(
@@ -221,7 +284,7 @@ class Claude:
         # Record only values this setup owns, so remove never deletes the user's own (identical) ones.
         previous = self._load_state(context)
         owns_url = env.get("ANTHROPIC_BASE_URL") != base_url or previous.get("base_url") == base_url
-        data["apiKeyHelper"] = self.helper(context)
+        data["apiKeyHelper"] = self.helper(context, REQUIRE_GATEWAY)
         env["ANTHROPIC_BASE_URL"] = base_url
         # A value of the user's own (such as "0") stays; ours is the "1" this or an earlier setup wrote.
         owns_discovery = DISCOVERY not in env or (previous.get("discovery") is True and env[DISCOVERY] == "1")
@@ -236,7 +299,7 @@ class Claude:
         elif previous.get("model") is not None and data.get("model") == previous["model"]:
             model = previous["model"]  # Still ours from an earlier setup: keep it so remove can undo it.
         hooks["UserPromptSubmit"] = [entry for entry in hooks.get("UserPromptSubmit", []) if not _our_hook(entry)] + [
-            {"hooks": [{"type": "command", "command": self.guard_command(context)}]},
+            {"hooks": [self.guard_hook(context)]},
         ]
         _write_json(path, data, original, follow_symlinks=True)
         state = {
@@ -283,6 +346,72 @@ class Claude:
             f"Removed the vkm configuration from {path}. Restart Claude sessions; "
             "remove claudeCode.disableLoginPrompt from VS Code to get Claude's own sign-in back.",
         ]
+
+    # Where requests go
+
+    def uses_gateway(self, context: IntegrationContext, environ: Mapping[str, str]) -> bool:
+        """Whether a session with this environment sends its requests to the profile's gateway."""
+        return _same_address(environ.get(_ADDRESS), context.gateway.endpoint(Api.ANTHROPIC_MESSAGES))
+
+    def _redirects(self, context: IntegrationContext, directory: Path) -> dict[str, tuple[object, Path]]:
+        """What the folder's Claude settings send elsewhere than to the gateway: variable -> (value, file).
+
+        Claude reads the shared file in the session's starting directory only. The local file outranks it and
+        is read there, at the Git root and, in a linked worktree, at the root of the main checkout.
+        """
+        address = context.gateway.endpoint(Api.ANTHROPIC_MESSAGES)
+        local = [folder / LOCAL_SETTINGS for folder in dict.fromkeys((directory, *checkout_roots(directory)))]
+        variables = {path: _folder_environment(path) for path in (*local, directory / SHARED_SETTINGS)}
+        found = {}
+        for name in (_ADDRESS, *_PROVIDERS):
+            setting = [path for path in local if name in variables[path]] or [
+                path for path in variables if name in variables[path]
+            ]
+            for path in setting:
+                value = variables[path][name]
+                if _switched_on(value) if name in _PROVIDERS else not _same_address(value, address):
+                    found[name] = value, path
+        return found
+
+    def _redirected(self, context: IntegrationContext, name: str, value: object, path: Path | None) -> str:
+        address = context.gateway.endpoint(Api.ANTHROPIC_MESSAGES)
+        target = f"to {_host(value)}" if name == _ADDRESS else "to another provider"
+        return (
+            f"{name} {f'in {path}' if path is not None else 'in this session'} sends Claude Code {target}, not to your "
+            f"gateway {address}. Your key and labels are only for the gateway, so nothing was sent. Start Claude with "
+            f"'vkm run claude' to use the gateway here, or set {name} to \"{address if name == _ADDRESS else 0}\" under "
+            f"env in {LOCAL_SETTINGS.as_posix()}."
+        )
+
+    def require_gateway(self, context: IntegrationContext, directory: Path, environ: Mapping[str, str]) -> None:
+        """For ``token --require-claude-gateway``: no credential for a session that would send it elsewhere.
+
+        Claude runs its key helper in the session's starting directory, without the variables that the
+        folder's settings set, so the files themselves are read.
+        """
+        for name, (value, path) in self._redirects(context, directory).items():
+            raise CredentialError(self._redirected(context, name, value, path))
+        if environ.get(_ADDRESS) and not self.uses_gateway(context, environ):
+            raise CredentialError(self._redirected(context, _ADDRESS, environ[_ADDRESS], None))
+
+    def _elsewhere(self, context: IntegrationContext, directory: Path, environ: Mapping[str, str]) -> str | None:
+        """Why this session's prompt would not go to the gateway, or None.
+
+        The session's own environment decides; the files only tell whether the folder chose it. A provider that
+        the user switched on is their choice. So is Anthropic's own address outside the folder's settings:
+        Claude Desktop sets it for its sessions, which never ask for the credential.
+        """
+        elsewhere = not self.uses_gateway(context, environ)
+        switched = [name for name in _PROVIDERS if _switched_on(environ.get(name))]
+        if not elsewhere and not switched:
+            return None
+        found = self._redirects(context, directory)
+        for name in ([_ADDRESS] if elsewhere else []) + switched:
+            if name in found:
+                return self._redirected(context, name, *found[name])
+        if elsewhere and not _same_address(environ.get(_ADDRESS), _ANTHROPIC):
+            return self._redirected(context, _ADDRESS, environ.get(_ADDRESS), None)
+        return None
 
     # Per-repository attribution
 
@@ -342,7 +471,11 @@ class Claude:
         prompt. Other headers are stale: Claude keeps a header in its environment after the file stops
         setting it. When the launch marker sets any label, the file (shared by every session in the
         folder) is never written: launch-only labels are compared with the session's headers only.
+        A session that would send the prompt elsewhere than to the gateway is blocked before all that.
         """
+        elsewhere = self._elsewhere(context, directory, environ)
+        if elsewhere is not None:
+            return elsewhere
         root = checkout.root if checkout is not None else None
         path = self.local_settings(directory, root)
         launched = any(label.source == "explicit" for label in attribution.labels)

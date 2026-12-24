@@ -20,7 +20,8 @@ The forwarded sign-in itself adds no network access.
 
 The gateway must answer at the configured origin directly: vkm refuses redirects (also
 `http://` to `https://`), so the credential never goes to another address. Claude Code's model
-list does the same.
+list does the same. Where a repository's Claude settings name another address, Claude Code gets no
+credential.
 
 This table holds for every gateway. Which paths on the gateway are used, which headers carry
 the labels and how the sign-in works depend on the gateway and sign-in kind of the profile
