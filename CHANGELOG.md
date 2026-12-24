@@ -30,6 +30,14 @@ the date.
   those of the folder Codex starts in, for example in a script that changes the folder, Codex gets no
   key instead of booking to the wrong customer; use `vkm run codex` in scripts. Open a new terminal
   after the update. A Codex that is already running keeps its labels until you start it again.
+- `codex -C DIR` (with the shell hook) and `vkm run codex -- -C DIR` use the labels of `DIR`, not those
+  of the folder you start Codex in.
+- `vkm setup codex --replace` replaces another model provider in Codex's configuration; before, the
+  option had no effect. `vkm setup codex --remove` puts the replaced one back.
+- The shell hook no longer prints an error in every new terminal while you have no profile yet, and
+  works as soon as you add one.
+- In PowerShell, the hook's `codex` passes on piped input, as in `Get-Content prompt.txt | codex exec -`.
+- The README says which Codex version vkm needs: 0.161 or newer.
 - New agent skill `vkm-setup`: a coding agent can now set up vkm for you. It checks the
   installation, adds your gateway profile, has you sign in, connects Claude Code, Codex, OpenCode
   or other tools through the local proxy, and assigns a repository's labels. Install it as the

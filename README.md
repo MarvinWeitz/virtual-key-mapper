@@ -44,7 +44,7 @@ More gateways and sign-in methods are adapters ([docs/adapters.md](docs/adapters
 | --- | --- | --- | --- | --- |
 | Claude Code CLI | `vkm setup claude` | per repository, checked before each prompt | ✅ | the prompt is blocked |
 | Claude Code for VS Code | `vkm setup claude` + `"claudeCode.disableLoginPrompt": true` | per repository, checked before each prompt | ✅ | the prompt is blocked |
-| Codex CLI | `vkm setup codex` + the shell hook | of the folder where Codex starts | ✅ | no key is sent; the gateway refuses |
+| Codex CLI (0.161 or newer) | `vkm setup codex` + the shell hook | of the folder where Codex starts, or of `-C DIR` | ✅ | no key is sent; the gateway refuses |
 | OpenCode v1 | `vkm setup opencode` | per request, of the folder OpenCode runs in | ✅ | the request is blocked |
 | OpenCode v2 | `vkm run opencode` (`setup` refuses v2) | fixed at launch | ❌ key from launch time; restart when it expires | as for `vkm run` |
 | GitHub Copilot Chat in VS Code | the Virtual Key Mapper extension | per workspace folder, shown in the status bar | ✅ | blocked, with an "Assign labels" button that runs `vkm repo bind` |
@@ -305,7 +305,7 @@ user settings. `--remove` undoes exactly what setup wrote.
 ### Codex CLI
 
 ```bash
-vkm setup codex [--model ALIAS] [--remove]
+vkm setup codex [--model ALIAS] [--replace] [--remove]
 eval "$(vkm shell-init bash)"     # add to ~/.bashrc; also zsh, fish, pwsh
 ```
 
@@ -322,8 +322,12 @@ Codex cannot list the gateway's models itself; `vkm models list` prints the alia
 Codex reads the label headers from environment variables that the shell hook sets per directory and
 again each time you start `codex`. Without them, while a required label has no value, or when they are
 not the labels of the folder Codex starts in, Codex gets no credential and the gateway refuses the
-request. A running Codex keeps the labels it started with: start it again after you change them. The
+request. With `codex -C DIR` the labels are those of `DIR`. A running Codex keeps the labels it started
+with, also when it moves to another repository: start it again there, or after you change them. The
 hook works in your terminal, not inside scripts; start Codex there with `vkm run codex`.
+
+If Codex already uses another model provider, `setup` stops; `--replace` replaces it, and `--remove`
+puts it back.
 
 The hook also makes `codex` start with `--no-daemon`: Codex's shared background daemon would keep the
 variables of the terminal that started it. If one is running from before, stop it once:
@@ -462,7 +466,7 @@ supported gateway, the headers a proxy must pass, certificates and installation 
 
 `profile add|list|show|use|update|remove`, `login`, `status`, `token [--json]`, `logout`,
 `repo show|bind|unbind|list`, `labels list|values`, `models list [--json]`, `setup claude|codex|opencode`, `run`,
-`shell-init`, `serve`, `ui`, and `claude prepare` and `claude guard` (the hooks). `vkm COMMAND --help` explains each.
+`shell-init`, `serve`, `ui`, and `claude prepare`, `claude guard` and `codex start` (for the hooks). `vkm COMMAND --help` explains each.
 
 ## 📌 Releases
 

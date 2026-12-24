@@ -301,6 +301,14 @@ class NativeCodexTests(NativeToolCase):
         output = self.run_tool([self.binary, *argv[1:]], self.unmapped, {k: v for k, v in env.items() if k.startswith("VKM_")})
         self.assert_tagged(output, {"customer": "cli"})
 
+    def test_run_with_another_working_folder_passes_that_folders_labels(self):
+        arguments = ["exec", "--skip-git-repo-check", "-C", str(self.repo), "Say OK"]
+        labels = Attribution((Label("customer", "live", "file", ".vkm"), Label("project", "web", "file", ".vkm")))
+        with contextlib.chdir(self.unmapped):
+            argv, env = Codex().command(self.stub_context(), labels, arguments, "alias")
+        output = self.run_tool([self.binary, *argv[1:]], self.unmapped, {k: v for k, v in env.items() if k.startswith("VKM_")})
+        self.assert_tagged(output)
+
 
 @binary_tests("opencode", "VKM_TEST_OPENCODE_BINARY")
 class NativeOpenCodeTests(NativeToolCase):

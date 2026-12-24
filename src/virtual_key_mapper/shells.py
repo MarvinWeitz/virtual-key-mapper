@@ -100,22 +100,53 @@ def hook(shell: str, argv: list[str], clear: Sequence[str] = ()) -> str:
     ])
 
 
-def fresh_start(shell: str, tool: str = "codex") -> str:
+def fresh_start(shell: str, elsewhere: list[str], tool: str = "codex") -> str:
     """Make ``tool`` start with the directory's current labels and ``--no-daemon``; needs the ``hook`` snippet.
 
     The labels can change without a directory change ('repo bind', an edited .vkm, a git pull), and a
     script can change directory without a prompt. A shared daemon would keep another terminal's variables.
+    With an argument that names another folder to work in, ``elsewhere + ["--", <arguments>]`` starts the
+    tool instead: it finds the folder and sets its labels for that one process.
     """
     if shell == "pwsh":
+        quoted = ", ".join(_single_quoted(arg, shell) for arg in elsewhere)
         return "\n".join([
             f"function global:{tool} {{",
-            "    __VkmRefresh",
-            f"    & (Get-Command {tool} -CommandType Application | Select-Object -First 1) --no-daemon @args",
+            f"    if (@($args) -cmatch '^(-C|--cd(=|$))') {{ $command = @({quoted}, '--') }} else {{",
+            "        __VkmRefresh",
+            f"        $command = @((Get-Command {tool} -CommandType Application | Select-Object -First 1).Source, '--no-daemon')",
+            "    }",
+            "    $program = $command[0]",
+            "    $command = @($command | Select-Object -Skip 1)  # Stays a list with one item.",
+            "    # A function gets piped input in $input; the tool reads it from its standard input.",
+            "    if ($MyInvocation.ExpectingInput) { $input | & $program @command @args } else { & $program @command @args }",
             "}",
         ])
+    start = " ".join(shlex.quote(arg) for arg in elsewhere)
     if shell == "fish":
-        return f"function {tool} --wraps {tool}\n    __vkm_refresh\n    command {tool} --no-daemon $argv\nend"
-    return f'{tool}() {{ __vkm_refresh; command {tool} --no-daemon "$@"; }}'
+        return "\n".join([
+            f"function {tool} --wraps {tool}",
+            # Without arguments 'string match' would read what is piped to the tool.
+            "    if set -q argv[1]; and string match -qr -- '^(-C|--cd(=|$))' $argv",
+            f"        {start} -- $argv",
+            "        return",
+            "    end",
+            "    __vkm_refresh",
+            f"    command {tool} --no-daemon $argv",
+            "end",
+        ])
+    return "\n".join([
+        f"{tool}() {{",
+        "    local argument",
+        '    for argument in "$@"; do',
+        '        case "$argument" in',
+        f'            -C*|--cd|--cd=*) {start} -- "$@"; return ;;',
+        "        esac",
+        "    done",
+        "    __vkm_refresh",
+        f'    command {tool} --no-daemon "$@"',
+        "}",
+    ])
 
 
 def pwsh_loader(argv: list[str]) -> list[str]:

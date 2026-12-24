@@ -47,6 +47,8 @@ corresponding parts, and before a release:
   PowerShell window with the hook, plain `codex` in a repository with labels answers with them, also
   after `codex app-server daemon start` from another folder (the hook's `codex` adds `--no-daemon`), and
   with the new ones when started again after `vkm repo bind --replace` in the same folder.
+- **The oldest Codex** (CI runs only the version pinned in `ci/agents` and, weekly, the newest): the live Codex
+  tests pass with the oldest version the README names, set as `VKM_TEST_CODEX_BINARY`.
 - **Windows PowerShell 5.1 where scripts are blocked** (CI runs PowerShell 7 with a bypassed policy): the
   `vkm shell-init pwsh --terminal` command line in a Windows Terminal or VS Code profile loads the hook,
   and `Get-Command codex` shows `Function`.

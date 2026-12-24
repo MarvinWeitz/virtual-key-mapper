@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
 from ..adapters import Api, IntegrationContext
@@ -257,6 +257,9 @@ class Claude:
         }
 
     # Launch
+
+    def directory(self, args: Sequence[str], start: Path) -> Path:
+        return start
 
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,
