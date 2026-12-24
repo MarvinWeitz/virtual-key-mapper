@@ -22,8 +22,9 @@ class MyGateway:
         # The headers labels can fill on this gateway (static: profiles are validated without a gateway).
         return OUTPUTS
 
-    def catalogue(self, key: str, credential: Credential, config: LabelConfig) -> list[Choice] | None:
+    def catalogue(self, key: str, credential: Callable[[], Credential], config: LabelConfig) -> list[Choice] | None:
         # Values the gateway lists for one label key (for the picker), or None if it cannot list them.
+        # Call credential() only when the request needs it: it can ask the user to sign in.
         ...
 ```
 

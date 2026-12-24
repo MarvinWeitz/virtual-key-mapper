@@ -91,6 +91,8 @@ uv tool install virtual-key-mapper      # or: pipx install virtual-key-mapper
 ```
 
 Update later with `uv tool upgrade virtual-key-mapper` (or `pipx upgrade virtual-key-mapper`).
+`vkm ui`, `vkm serve`, `vkm models` and `vkm profile remove` need version 0.2.0 or newer
+(`vkm --version`); while PyPI has an older one, use a checkout for them.
 From a checkout instead:
 
 ```bash

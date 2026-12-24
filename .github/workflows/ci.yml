@@ -18,8 +18,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.11", "3.13"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        # macOS runners are scarce (a job can wait and then be cancelled): only the oldest and the main version there.
+        exclude:
+          - { os: macos-latest, python: "3.12" }
+          - { os: macos-latest, python: "3.14" }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -45,6 +50,7 @@ jobs:
           - os: windows-latest
             require: claude,codex,opencode,bash,pwsh
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -76,6 +82,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     env:
       VKM_TEST_VAULT: "1"
       VKM_REQUIRE: vault
@@ -100,6 +107,7 @@ jobs:
   # companion's handler; inside, the relay, the CLI's forwarded sign-in and the pinned agents.
   devcontainer:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -130,6 +138,7 @@ jobs:
           - os: windows-latest
             require: ""
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: vscode-extension
@@ -170,6 +179,7 @@ jobs:
     needs: [test, live, vault, devcontainer, vscode-extension]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: |
           for result in ${{ needs.test.result }} ${{ needs.live.result }} ${{ needs.vault.result }} \

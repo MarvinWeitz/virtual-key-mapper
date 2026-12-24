@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 from isolation import isolate_tool_configuration
 from virtual_key_mapper import __version__, cli
 from virtual_key_mapper.adapters import Credential
+from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.labels import Choice, LabelDefinition, OutputOverride
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.repositories import Checkout
@@ -161,10 +162,12 @@ class ServerTests(unittest.TestCase):
 
     def test_profiles_can_be_changed_and_removed(self):
         self.store.update("consulting", lambda profile: replace(profile, outputs={"tags": OutputOverride(("${customer}",))}))
-        code, body = self.post("/api/profiles/update", {
-            "name": "consulting", "rules": "https://gateway.example/rules.json",
-            "definitions": {"labels": [{"key": "customer", "values": [{"id": "acme"}], "strict": True}]},
-        })
+        offline = CredentialError("Cannot fetch the label rules; check connectivity.")
+        with patch("virtual_key_mapper.rules.RulesLoader._fetch", side_effect=offline):
+            code, body = self.post("/api/profiles/update", {
+                "name": "consulting", "rules": "https://gateway.example/rules.json",
+                "definitions": {"labels": [{"key": "customer", "values": [{"id": "acme"}], "strict": True}]},
+            })
         self.assertEqual(code, 200, body)
         profile = self.store.get("consulting")
         self.assertEqual((profile.rules, [item.key for item in profile.labels]), ("https://gateway.example/rules.json", ["customer"]))

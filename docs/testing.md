@@ -4,12 +4,15 @@
 
 | Job | Systems | What it proves |
 | --- | --- | --- |
-| `test` | Windows, macOS, Linux; Python 3.11 and 3.13 | The Python suite with fakes: sign-in, renewal, label definitions, resolution and formats, tool setup, shells generation. |
+| `test` | Windows, macOS, Linux; Python 3.11 to 3.14 (macOS: 3.11 and 3.13) | The Python suite with fakes: sign-in, renewal, label definitions, resolution and formats, tool setup, shells generation. |
 | `live` | Windows, macOS, Linux | The real agents (Claude Code, Codex, OpenCode, pinned in `ci/agents`) against a local fake gateway: credentials renew through the CLI, requests carry the labels' headers, folders with a missing required label send nothing. The shell hooks run in bash, zsh, fish (not Windows) and PowerShell. |
 | `vault` | Windows, macOS, Linux | The real OS vault (Credential Manager, Keychain, Secret Service): sign-in, renewal by a second process, logout, sessions split across vault entries. |
 | `devcontainer` | Linux | A real dev container: the host signs in with its OS vault and answers through the companion extension's handler; inside, the main extension's relay, a forwarded profile created from the host's, and Codex and Claude Code using the relayed credential with the folder's labels; the host profile's own label definitions are copied into the container profile. No refresh token reaches the container. |
 | `vscode-extension` | Windows, macOS, Linux | Both extensions' unit tests, a real VS Code extension host with a fake CLI and gateway, and the relay against the real CLI (Linux, macOS). VSIX packages are built on Linux. |
 | `latest-agents` (weekly) | Windows, macOS, Linux | The `live` tests with the newest agent releases, to catch vendor changes before bumping `ci/agents`. |
+
+GitHub sometimes cancels a macOS job because it finds no runner for it. The `retry-unstarted` workflow runs such
+jobs of `latest-agents` again, once. Elsewhere, use "Re-run failed jobs".
 
 `VKM_REQUIRE` lists what a job must have (`claude`, `codex`, `opencode`, `bash`, `zsh`,
 `fish`, `pwsh`, `vault`, `devcontainer`, `relay`). Locally a missing tool skips its tests; in CI it fails.

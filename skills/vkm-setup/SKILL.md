@@ -49,9 +49,13 @@ If `vkm` is missing, install it (Python 3.11 or newer):
 uv tool install virtual-key-mapper
 ```
 
-or `pipx install virtual-key-mapper`. Upgrade an old version with `uv tool upgrade virtual-key-mapper`
-(or `pipx upgrade virtual-key-mapper`) when a command below is missing from `vkm --help`. Where a
-company PC blocks the `vkm` launcher, use `python -m virtual_key_mapper` with the same arguments.
+or `pipx install virtual-key-mapper`. Where a company PC blocks the `vkm` launcher, use
+`python -m virtual_key_mapper` with the same arguments.
+
+This skill needs vkm 0.2.0 or newer. Upgrade an older one with `uv tool upgrade virtual-key-mapper`
+(or `pipx upgrade virtual-key-mapper`). If the version stays older, 0.2.0 is not on PyPI yet: tell
+the user. Steps 2 to 7 still work, except that there is no `vkm models list` (ask the user for the
+model alias), no `vkm ui`, no local proxy (`vkm serve`) and no `vkm profile remove`.
 
 ## 2. Find the state
 
@@ -61,8 +65,9 @@ vkm status
 ```
 
 - No profile: go to step 3.
-- `"state": "logged-out"` or an expired sign-in: go to step 4.
-- `"state": "ready"`: skip to step 5 or 6, whatever the user asked for.
+- `"state": "logged-out"` or `"re-login-required"`: go to step 4.
+- `"state": "ready"` or `"expired"`: skip to step 5 or 6, whatever the user asked for. An expired
+  sign-in renews itself on the next use; don't ask the user to sign in again.
 
 In a dev container, SSH or WSL window, the sign-in comes from the user's own computer through the
 VS Code extensions (`vkm profile list` shows `forwarded`). Don't run `vkm login` there. Follow the
@@ -182,6 +187,6 @@ the terminal, so prefer passing the values. Run `vkm repo show` again to confirm
 | `Required labels have no value:` | Step 6 in that repository. The message names the keys. |
 | `Select a configured profile with --profile or 'profile use'.` | `vkm profile list`, then `vkm profile use NAME`, or step 3. |
 | `setup` refuses to replace a credential setup | Show the message; `--replace` only with the user's agreement. |
-| The gateway refuses requests after a long pause | `vkm status`; if not ready, the user runs `vkm login` again. |
+| The gateway refuses requests after a long pause | `vkm status`; on `logged-out` or `re-login-required`, the user runs `vkm login` again. |
 | Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). |
 | A command is unknown | Upgrade vkm (step 1). |
