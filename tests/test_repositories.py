@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -152,6 +154,24 @@ class RepositoryTests(unittest.TestCase):
         child.mkdir()
         checkout = find_checkout(child, None)
         self.assertEqual((checkout.root.resolve(), checkout.origin, checkout.upstream), (root.resolve(), self.repository, None))
+
+    @unittest.skipUnless(os.name == "nt", "Only Windows searches the current folder for programs")
+    def test_a_program_in_the_repository_never_runs_instead_of_git(self):
+        root = self.home / "checkout"
+        root.mkdir()
+        subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(root), "remote", "add", "origin", "git@github.com:company/repo.git"],
+            check=True, capture_output=True,
+        )
+        # Any other program will do: it fails on Git's arguments, so running it finds no checkout.
+        shutil.copy(Path(os.environ["SystemRoot"], "System32", "whoami.exe"), root / "git.exe")
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(root)
+        checkout = find_checkout(Path.cwd(), None)
+        self.assertIsNotNone(checkout, "the repository's own git.exe ran")
+        self.assertEqual(checkout.origin, self.repository)
 
     def test_missing_git_no_checkout_or_no_origin_are_not_errors(self):
         with patch("virtual_key_mapper.repositories.subprocess.run", side_effect=FileNotFoundError("secret")):

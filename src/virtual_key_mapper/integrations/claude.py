@@ -22,6 +22,7 @@ from ..adapters import Api, IntegrationContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..profiles import atomic_write_text
+from ..programs import find_program
 from ..repositories import Checkout
 from ..resolve import missing_error
 from .common import attribution_headers, run, set_launch_marker, shell_command
@@ -116,14 +117,17 @@ def _our_hook(entry: object) -> bool:
 
 def _exclude_from_git(root: Path, path: Path) -> None:
     """Add a generated file to the checkout's info/exclude unless Git already ignores it; best effort."""
+    git = find_program("git")
+    if git is None:
+        return
     try:
         relative = path.relative_to(root).as_posix()
         if subprocess.run(
-            ["git", "check-ignore", "-q", relative], cwd=root, capture_output=True, timeout=10, check=False,
+            [git, "check-ignore", "-q", relative], cwd=root, capture_output=True, timeout=10, check=False,
         ).returncode == 0:
             return
         result = subprocess.run(
-            ["git", "rev-parse", "--git-path", "info/exclude"], cwd=root, capture_output=True, text=True,
+            [git, "rev-parse", "--git-path", "info/exclude"], cwd=root, capture_output=True, text=True,
             timeout=10, check=False,
         )
         if result.returncode != 0 or not result.stdout.strip():

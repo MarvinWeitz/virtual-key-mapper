@@ -148,7 +148,7 @@ class FakeAdapterTests(unittest.TestCase):
             completed = subprocess.CompletedProcess([], 0)
             with patch("virtual_key_mapper.cli.NativeKeyring"), \
                     patch("virtual_key_mapper.cli.find_checkout", return_value=None), \
-                    patch("virtual_key_mapper.integrations.common.shutil.which", return_value="claude"), \
+                    patch("virtual_key_mapper.integrations.common.find_program", return_value="claude"), \
                     patch("virtual_key_mapper.integrations.common.subprocess.run", return_value=completed) as run:
                 self.assertEqual(call(
                     "profile", "add", "fake", "--gateway", "https://fake.example",

@@ -7,6 +7,9 @@ the date.
 
 ## Unreleased
 
+- Security, Windows: vkm no longer runs a `git.exe`, `ssh.exe` or tool that lies in the folder you
+  are in. Windows looks there before `PATH`, so a repository with its own `git.exe` could have run
+  it as soon as you entered the folder with the shell hook.
 - New agent skill `vkm-setup`: a coding agent can now set up vkm for you. It checks the
   installation, adds your gateway profile, has you sign in, connects Claude Code, Codex, OpenCode
   or other tools through the local proxy, and assigns a repository's labels. Install it as the
