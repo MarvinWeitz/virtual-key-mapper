@@ -79,7 +79,8 @@ with `expires_at=None`.
 
 ## A tool
 
-Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)`,
+Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)` (it may
+use only `context.home`, because the profile can be deleted already),
 `command(context, attribution, args, model)` and `launch(...)`, and add it to
 `INTEGRATIONS`. Use only the `IntegrationContext` (profile, gateway, `cli_command(...)` for
 helper commands, the configuration folder, the effective label configuration `labels`) and the

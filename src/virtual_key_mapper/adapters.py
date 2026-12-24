@@ -96,6 +96,13 @@ class IntegrationContext:
         return (*self.cli, *(("--home", str(self.home)) if self.home is not None else ()), *args)
 
 
+@dataclass(frozen=True)
+class RemovalContext:
+    """What ``Integration.remove`` may use: the configuration folder. The profile may no longer exist."""
+
+    home: Path
+
+
 class Integration(Protocol):
     """Configures and launches one tool; it only uses its context and the attribution.
 
@@ -105,8 +112,8 @@ class Integration(Protocol):
     def setup(self, context: IntegrationContext, model: str | None = None, replace: bool = False) -> list[str]:
         """Write the tool's user-level configuration; return messages for the user."""
 
-    def remove(self, context: IntegrationContext) -> list[str]:
-        """Undo ``setup``, keeping unrelated configuration."""
+    def remove(self, context: "RemovalContext | IntegrationContext") -> list[str]:
+        """Undo ``setup``, keeping unrelated configuration; only ``context.home`` may be used."""
 
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,

@@ -6,7 +6,9 @@ from pathlib import Path
 
 from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.labels import LabelDefinition, OutputOverride, definitions_from_dict
-from virtual_key_mapper.profiles import Profile, ProfileStore, gateway_origin, with_label, with_output, without_label
+from virtual_key_mapper.profiles import (
+    Profile, ProfileStore, gateway_origin, validate_rules_location, with_label, with_output, without_label,
+)
 
 DEFINITIONS = {
     "labels": [{"key": "team", "required": True, "values": [{"id": "blue", "name": "Blue"}], "strict": True}, {"key": "project"}],
@@ -107,11 +109,54 @@ class ProfileTests(unittest.TestCase):
             {"version": True, "active": None, "profiles": {}},
             {"version": 1, "active": [], "profiles": {}},
             {"version": 1, "active": "missing", "profiles": {}},
-            {"version": 1, "active": None, "profiles": {"a": {"gateway": "https://example.com"}}},
         ):
             self.store.path.write_text(json.dumps(value), encoding="utf-8")
             with self.subTest(value=value), self.assertRaises(CredentialError):
                 self.store.list()
+
+    def test_an_invalid_profile_leaves_the_others_usable_and_can_be_deleted(self):
+        good = Profile("good", "https://example.com", {"team_id": "t"})
+        self.store.add(good)
+        data = json.loads(self.store.path.read_text(encoding="utf-8"))
+        data["profiles"]["labels"] = {**good.to_dict(), "labels": [{"key": "Not A Key"}]}
+        data["profiles"]["settings"] = {"gateway": "https://example.com"}
+        self.store.path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.store.get(), good)
+        self.assertEqual(self.store.list(), ("good", [good]))
+        self.assertEqual(list(self.store.invalid()), ["labels", "settings"])
+        self.assertIn("vkm profile remove labels", self.store.invalid()["labels"])
+        for action in (self.store.get, self.store.select, lambda name: self.store.update(name, lambda profile: profile)):
+            with self.assertRaisesRegex(CredentialError, "Profile 'labels' in profiles.json is invalid"):
+                action("labels")
+        # The sign-in is still known when only the labels are wrong, so it can be revoked.
+        self.assertEqual(self.store.sign_in("labels").auth, {"team_id": "t"})
+        with self.assertRaises(CredentialError):
+            self.store.sign_in("settings")
+        self.store.add(Profile("another", "https://example.com", {"team_id": "t"}))
+        self.store.remove("labels")
+        self.store.remove("settings")
+        self.assertEqual(self.store.invalid(), {})
+
+    def test_file_errors_name_the_file_and_not_the_configuration_folder(self):
+        with self.assertRaises(CredentialError) as failed, self.store.locked():
+            raise PermissionError(13, "Permission denied", "/work/.vkm")
+        self.assertEqual(str(failed.exception), "Cannot access /work/.vkm: Permission denied.")
+        with self.store.locked():  # The lock is free again.
+            pass
+        blocked = self.store.home / "file"
+        blocked.touch()
+        with self.assertRaisesRegex(CredentialError, "Cannot use the configuration folder"), ProfileStore(blocked).locked():
+            self.fail("locked without a folder")
+
+    def test_a_rules_file_path_may_contain_spaces_but_a_url_may_not(self):
+        path = str(self.store.home / "Company Rules" / "label rules.json")
+        self.assertEqual(validate_rules_location(path), path)
+        for value, message in (
+            ("https://example.com/label rules.json", "must not contain spaces"),
+            (path + " ", "absolute file path"), (path + "\n", "absolute file path"), ("label rules.json", "absolute file path"),
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(CredentialError, message):
+                validate_rules_location(value)
 
     def test_labels_and_outputs_persist_in_order_and_are_not_part_of_the_account(self):
         labels, outputs = definitions_from_dict(DEFINITIONS)
@@ -146,7 +191,7 @@ class ProfileTests(unittest.TestCase):
                       "auth": {"type": "litellm-sso", "team_id": "t"}, **item}
             self.store.path.write_text(json.dumps({"version": 1, "active": "a", "profiles": {"a": stored}}), encoding="utf-8")
             with self.subTest(item=item), self.assertRaises(CredentialError):
-                self.store.list()
+                self.store.get("a")
 
     def test_update_changes_labels_outputs_and_rules_but_not_the_sign_in(self):
         self.store.add(Profile("a", "https://example.com", {"team_id": "t"}))
