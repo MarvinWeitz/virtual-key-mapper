@@ -462,11 +462,16 @@ supported gateway, the headers a proxy must pass, certificates and installation 
 
 All three share one version. Releases are made by the "Release" workflow in the Actions tab, which
 
-1. runs the Python and extension tests on the commit to release and builds everything,
+1. accepts only a commit on `main` on which CI passed (the **Test features** check),
 2. requires a `## VERSION - DATE` entry in [`CHANGELOG.md`](CHANGELOG.md),
-3. waits for a maintainer to approve the `release` environment,
-4. publishes the package to PyPI (trusted publishing: no token in the repository) and the
+3. runs the unit tests again and builds the package and the extensions in jobs without publishing
+   rights,
+4. waits for a maintainer to approve the `release` environment,
+5. publishes the package to PyPI (trusted publishing: no token in the repository) and the
    GitHub release `vVERSION` with the changelog entry as notes and the built files attached.
+
+Allow only `main` to deploy to the `release` environment (Settings → Environments), so that a
+changed copy of the workflow on another branch cannot publish.
 
 The extensions are then uploaded to the Visual Studio Marketplace by hand, so no store token is
 stored anywhere: download `vkm.vsix` and `vkm-host.vsix` from the release, open
