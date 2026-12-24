@@ -286,13 +286,15 @@ vkm setup claude [--model ALIAS] [--replace] [--remove]
 ```
 
 Writes `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`): an `apiKeyHelper` that runs
-`vkm token`, the gateway address, gateway model discovery and a prompt hook. `/model` (also in the
+`vkm token`, the gateway address, gateway model discovery and two hooks. `/model` (also in the
 VS Code extension) then lists the models your gateway offers you; `--model` only picks the one new
-sessions start on. Before each prompt the hook
-resolves the labels, writes the resulting headers to the repository's `.claude/settings.local.json`
-(excluded from Git) and asks you once to send the prompt again; prompts are blocked while a
-required label has no value, and when the check fails or takes too long. On Windows the check needs
-Git Bash, which comes with Git for Windows.
+sessions start on.
+
+When a session starts, vkm resolves the labels and writes the resulting headers to the repository's
+`.claude/settings.local.json` (excluded from Git), next to the other `ANTHROPIC_CUSTOM_HEADERS` of your
+settings. Before each prompt it checks them again. When they changed during the session, it asks you
+once to send the prompt again. Prompts are blocked while a required label has no value, and when the
+check fails or takes too long. On Windows the check needs Git Bash, which comes with Git for Windows.
 
 When a repository's own Claude settings send requests to another address or provider, vkm gives
 Claude Code no key there and blocks the prompt. `vkm run claude` uses your gateway anyway.
@@ -455,7 +457,7 @@ supported gateway, the headers a proxy must pass, certificates and installation 
 
 `profile add|list|show|use|update|remove`, `login`, `status`, `token [--json]`, `logout`,
 `repo show|bind|unbind|list`, `labels list|values`, `models list [--json]`, `setup claude|codex|opencode`, `run`,
-`shell-init`, `serve`, `ui`, and `claude guard` (the hook). `vkm COMMAND --help` explains each.
+`shell-init`, `serve`, `ui`, and `claude prepare` and `claude guard` (the hooks). `vkm COMMAND --help` explains each.
 
 ## 📌 Releases
 

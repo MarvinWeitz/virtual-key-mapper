@@ -195,11 +195,9 @@ class NativeClaudeTests(unittest.TestCase):
         self.assertEqual(self.model_calls(), [], output)
         self.assertIn(MISSING_PHRASE, output)
 
+        # The session's start writes the labels, so the first prompt already has them.
         (self.repo / ".vkm").write_text('[labels]\ncustomer = "live"\nproject = "web"\n', encoding="utf-8")
-        output = self.claude(self.repo)
-        self.assertEqual(self.model_calls(), [], output)
-        self.assertIn("Send the prompt again", output)
-
+        self.change_settings(lambda settings: settings["env"].update(ANTHROPIC_CUSTOM_HEADERS="X-Team: core"))
         output = self.claude(self.repo)
         calls = self.model_calls()
         self.assertIn("FIXTURE_OK", output)
@@ -208,10 +206,22 @@ class NativeClaudeTests(unittest.TestCase):
         self.assertGreater(last, first, "Claude asks the helper again after a 401")
         for headers in calls:
             self.assertEqual(headers["x-litellm-tags"], "customer:live,project:web")
+            self.assertEqual(headers["x-team"], "core", "the user's own header is not hidden")
             self.assertEqual(json.loads(headers["x-litellm-spend-logs-metadata"]), {
                 "labels": {"customer": "live", "project": "web"}, "repository": "github.com/acme/web",
                 "sources": {"customer": "file", "project": "file"},
             })
+
+    def test_labels_missing_from_the_session_block_the_prompt_once(self):
+        # Without the hook at the session's start, as when the labels change later.
+        self.change_settings(lambda settings: settings["hooks"].pop("SessionStart"))
+        (self.repo / ".vkm").write_text('[labels]\ncustomer = "live"\n', encoding="utf-8")
+        output = self.claude(self.repo)
+        self.assertEqual(self.model_calls(), [], output)
+        self.assertIn("Send the prompt again", output)
+        output = self.claude(self.repo)
+        self.assertIn("FIXTURE_OK", output)
+        self.assertTrue(all(headers["x-litellm-tags"] == "customer:live" for headers in self.model_calls()), output)
 
     def test_run_labels_pass_the_guard_with_their_own_values(self):
         # 'run claude --label customer=cli' in a folder whose .vkm says otherwise: the guard reads the marker.
@@ -291,9 +301,6 @@ class NativeClaudeTests(unittest.TestCase):
         sub = self.repo / "src" / "deep"
         sub.mkdir(parents=True)
         output = self.claude(sub)
-        if self.model_calls() == []:
-            self.assertIn("Send the prompt again", output)
-            output = self.claude(sub)
         self.assertTrue(self.model_calls(), output)
         self.assertTrue(all(headers["x-litellm-tags"] == "customer:live" for headers in self.model_calls()), output)
         self.assertTrue(all(

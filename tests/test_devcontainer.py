@@ -99,7 +99,6 @@ class DevContainerTests(unittest.TestCase):
     def test_claude_in_the_container_uses_the_relayed_credential_and_the_folders_labels(self):
         self.cli("setup", "claude")
         claude = [os.environ["VKM_TEST_CLAUDE_BINARY"], "-p", "Say OK", "--output-format", "json"]
-        self.run_tool(claude)  # The guard writes the folder's label headers and blocks this first prompt once.
         before = len(self.calls("/messages"))
         output = self.run_tool(claude)
         self.assertIn("FIXTURE_OK", output)

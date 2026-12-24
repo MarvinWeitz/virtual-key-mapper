@@ -462,11 +462,18 @@ VS Code extension. `setup claude` writes into the user settings:
 - `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`: at each start Claude asks the gateway's
   `/v1/models` with the helper's token and adds the models the key may use to `/model`. A value
   the user set (such as `0`) is kept; `vkm run claude` sets it too unless the environment does.
+- A `SessionStart` hook (when a session starts, resumes or forks): `vkm claude prepare --profile P`,
+  with `timeout: 10`.
 - A `UserPromptSubmit` hook: `vkm claude guard --profile P || exit 2`, with `timeout: 30` and
   `onFailure: "block"`.
 
 Claude has no way to compute request headers per request; the only source is
-`ANTHROPIC_CUSTOM_HEADERS` in settings. The guard therefore manages a local settings file:
+`ANTHROPIC_CUSTOM_HEADERS` in settings. The two hooks therefore manage a local settings file. At
+session start `claude prepare` writes the folder's headers to it and, when they changed, waits 2
+seconds, because Claude Code loads a changed file about a second later and holds the first prompt
+until the hook is done. It writes nothing when labels are missing, for a session started with
+`run claude --label`, and where requests do not go to the gateway. It prints nothing and never fails:
+the guard then checks every prompt and explains what is wrong.
 
 ```mermaid
 flowchart TD
@@ -482,7 +489,9 @@ flowchart TD
 ```
 
 Why block once: a settings file created during a prompt is only used from the next request,
-so the first request would otherwise go out without its labels. Why `settings.local.json` and not the
+so the first request would otherwise go out without its labels. With `claude prepare` this happens only
+when the labels change during a session, or when Claude Code loads the file too late (2.1.292 does so
+in the terminal). Why `settings.local.json` and not the
 shared `settings.json`: it is personal and excluded from Git, so no billing tag is committed
 into a client's repository by accident. Claude reads it at the Git root, except on Windows
 and outside Git, where it uses the session's starting directory; the guard writes where
@@ -494,6 +503,16 @@ are trusted. When the marker sets any label the guard never writes the local fil
 session in the folder reads (`run claude` gives its child the headers directly); it only compares
 the session's headers with the computed ones. Stale headers are the reason for the comparison: Claude keeps `ANTHROPIC_CUSTOM_HEADERS` in its environment after the local file stops
 setting it, so stale headers must not let a folder with missing labels through.
+
+Claude Code does not merge `ANTHROPIC_CUSTOM_HEADERS`: the local file hides the value of the shared and
+the user settings. vkm therefore repeats the headers Claude Code would use without the local file
+(those of the shared settings, else the user's), except its own and credentials. A header the local
+file already sets stays, so a value that later changes in the user settings has to be changed or
+deleted there too. Headers that are only set in the shell are not written to the file and stay hidden.
+`run claude` passes the user settings' headers, else the shell's.
+
+In a linked worktree Claude Code also reads the local file of the main checkout, and prefers it. When
+that file sets other headers, the guard blocks and names it; `run claude` works there.
 
 On Windows Claude Code runs hooks through Git Bash. The helper and hook commands therefore
 quote every argument in double quotes with forward slashes (valid in both cmd and bash) and
