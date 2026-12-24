@@ -3,9 +3,16 @@
   // Used by ci/devcontainer/host.sh with the Dev Container CLI; the host network lets the container reach
   // the host's fake gateway and the companion stand-in at 127.0.0.1.
   "name": "vkm dev container test",
-  "image": "mcr.microsoft.com/devcontainers/python:3.13",
+  // Pinned by digest. To update, take the current digests of the python:3.13 image and the node feature
+  // ("docker buildx imagetools inspect <image>:<tag>"), and the newest Node 22 and nvm.
+  "image": "mcr.microsoft.com/devcontainers/python:3.13@sha256:5bbf05ac5b550e812a3f7fb3c35c5e99131567f24fdb3e2d29525e5e1c6972a2",
   "features": {
-    "ghcr.io/devcontainers/features/node:1": { "version": "22" }
+    // Version 1.7.1.
+    "ghcr.io/devcontainers/features/node@sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6": {
+      "version": "22.24.0",
+      "nvmVersion": "0.42.0",
+      "pnpmVersion": "none"
+    }
   },
   "runArgs": ["--network=host"],
   "postCreateCommand": "bash ci/devcontainer/container-setup.sh"
