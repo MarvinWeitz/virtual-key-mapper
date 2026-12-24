@@ -12,6 +12,10 @@ from keyring.errors import KeyringError, PasswordDeleteError
 from .errors import CredentialError
 
 
+class VaultUnavailable(CredentialError):
+    """This machine or session has no supported credential vault."""
+
+
 class SecretStore(Protocol):
     """Store a profile's complete session atomically, without plaintext fallback."""
 
@@ -51,7 +55,7 @@ class NativeKeyring:
                 if (type(item).__module__, type(item).__name__) in self.ALLOWED
             )
         except (KeyringError, StopIteration, RuntimeError, OSError):
-            raise CredentialError(
+            raise VaultUnavailable(
                 "No supported OS keyring. Enable Windows Credential Manager, macOS "
                 "Keychain, Secret Service or KWallet. Plaintext fallback is disabled."
             ) from None

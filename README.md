@@ -133,7 +133,7 @@ long pause or a change of team membership.
 The gateway must be served at its host root with LiteLLM's `PROXY_BASE_URL` set to that URL
 (see [Gateway requirements](docs/architecture.md#11-gateway-requirements)).
 `vkm profile remove NAME` signs out of a profile and deletes it; tools set up with it then get no
-more keys.
+more keys. To remove everything, see [Uninstall](#-uninstall).
 
 ### Let your coding agent set it up
 
@@ -459,6 +459,22 @@ bindings made inside a container live in the container.
 | Profiles and their labels, personal label bindings, rules cache, tool state, the `vkm serve` address and token (`serve.json`, while it runs) | `%LOCALAPPDATA%\virtual-key-mapper` or `~/.config/virtual-key-mapper` (`--home` or `VKM_HOME` to change) |
 | Sign-in (access and refresh token) | the OS credential vault only; never in files |
 | Claude / Codex / OpenCode configuration | each tool's own user configuration, changed only by `setup` |
+
+## 🧹 Uninstall
+
+1. Undo the tool setups, each only if you used it; this also works after the profile is gone:
+   `vkm setup claude --remove`, `vkm setup codex --remove`, `vkm setup opencode --remove`. Remove
+   `claudeCode.disableLoginPrompt` from your VS Code user settings.
+2. Remove the `vkm shell-init` line from your shell profile or terminal settings, and uninstall the
+   VS Code extensions.
+3. `vkm profile remove NAME` for each profile in `vkm profile list`. It revokes the sign-in and
+   deletes it from the vault.
+4. `uv tool uninstall virtual-key-mapper` (or `pipx uninstall virtual-key-mapper`), then delete the
+   configuration folder named above.
+
+Repositories you used Claude Code in keep the label headers in `.claude/settings.local.json`
+(`ANTHROPIC_CUSTOM_HEADERS`); delete that entry if Claude Code should no longer send them. A
+committed `.vkm` file does nothing without vkm.
 
 ## 🌐 Network access
 

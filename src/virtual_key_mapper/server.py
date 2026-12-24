@@ -80,6 +80,7 @@ class Api:
                     documents.append(profile_document(profile))
                 except CredentialError as error:
                     messages.append(f"Profile '{profile.name}' cannot be used: {error}")
+            messages.extend(self.store.invalid().values())
             return {"default": active, "profiles": documents}
         if route == ("POST", "api", "profiles"):
             profile = _profile(body)

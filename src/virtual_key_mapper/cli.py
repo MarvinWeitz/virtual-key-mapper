@@ -228,6 +228,8 @@ def profile_list(context: Context) -> None:
     for profile in profiles:
         marker = "*" if profile.name == active else " "
         print(f"{marker} {profile.name}\t{profile.gateway}\t{profile.auth_type} {json.dumps(profile.auth, sort_keys=True)}")
+    for problem in context.store.invalid().values():
+        notify(problem)
 
 
 def profile_show(context: Context) -> None:
@@ -249,7 +251,7 @@ def profile_show(context: Context) -> None:
 def profile_remove(context: Context) -> None:
     context.profile_name = context.args.name
     was_default = context.remove_profile()
-    print(f"Removed profile '{context.args.name}' and its sign-in.")
+    print(f"Removed profile '{context.args.name}'.")
     if was_default:
         notify("There is no default profile now; choose one with 'vkm profile use NAME'.")
 

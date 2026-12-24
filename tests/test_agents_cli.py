@@ -401,6 +401,16 @@ class CliTests(unittest.TestCase):
         self.assertIn("no default profile", self.stderr.getvalue())
         self.assertIn("Unknown profile", self.stderr.getvalue())
 
+    def test_profile_list_names_an_invalid_profile_and_shows_the_others(self):
+        store = ProfileStore(self.home)
+        store.add(Profile("a", "https://example.com", {"team_id": "a"}))
+        data = json.loads(store.path.read_text(encoding="utf-8"))
+        data["profiles"]["b"] = {}
+        store.path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.call("profile", "list"), 0)
+        self.assertIn("* a\t", self.stdout.getvalue())
+        self.assertIn("vkm profile remove b", self.stderr.getvalue())
+
     def test_token_command_has_exact_stdout(self):
         store = ProfileStore(self.home)
         store.add(Profile("a", "https://example.com", {"team_id": "a"}))

@@ -23,7 +23,7 @@ import tomllib
 from pathlib import Path
 from typing import Mapping, MutableMapping, Sequence
 
-from ..adapters import Api, IntegrationContext
+from ..adapters import Api, IntegrationContext, RemovalContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..profiles import atomic_write_text
@@ -243,7 +243,7 @@ class Codex:
             *notes,
         ]
 
-    def remove(self, context: IntegrationContext) -> list[str]:
+    def remove(self, context: RemovalContext | IntegrationContext) -> list[str]:
         path = config_path()
         original, rest, parsed = self._read(path)
         if original is None or not any(marker in original for marker in (_TOP[0], _TABLES[0])):

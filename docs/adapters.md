@@ -79,7 +79,8 @@ with `expires_at=None`.
 
 ## A tool
 
-Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)`,
+Create `integrations/<tool>.py` with `setup(context, model, replace)`, `remove(context)` (it may
+use only `context.home`, because the profile can be deleted already),
 `command(context, attribution, args, model)`, `launch(...)` and `directory(args, start)` (the folder
 the tool works in, when an argument such as Codex's `-C` names another than `start`), and add it to
 `INTEGRATIONS`. Use only the `IntegrationContext` (profile, gateway, `cli_command(...)` for

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
-from ..adapters import Api, IntegrationContext
+from ..adapters import Api, IntegrationContext, RemovalContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..profiles import atomic_write_text
@@ -358,7 +358,7 @@ class Claude:
                 notes.append(f"Warning: {name} is set in this environment and takes precedence over the helper; unset it.")
         return notes
 
-    def remove(self, context: IntegrationContext) -> list[str]:
+    def remove(self, context: RemovalContext | IntegrationContext) -> list[str]:
         """Undo setup: remove only values that are still the ones setup wrote."""
         path = settings_path()
         original, data = _read_json(path)

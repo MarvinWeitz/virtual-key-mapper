@@ -47,6 +47,15 @@ the date.
   profile too, and edit its labels (description, values to choose from, required) and its label
   rules under "Profile settings". Value names may contain commas ("Acme, Inc."), and saving labels
   never changes a value you did not touch.
+  rules under "Profile settings".
+- `vkm setup TOOL --remove` also works after the profile is deleted, and the README explains how to
+  uninstall vkm.
+- `vkm profile remove` also deletes a profile on a computer without a credential vault, and one that
+  is invalid in `profiles.json`. An invalid profile no longer blocks the others: `vkm profile list`
+  names it and says what is wrong.
+- The path of a central rules file may contain spaces.
+- When a file cannot be read or written, the message names that file instead of the configuration
+  folder.
 - `vkm serve --proxy` lets tools that know nothing about vkm use the gateway: point their base URL
   at `http://127.0.0.1:47474/openai-chat` (or `openai-responses`, `anthropic-messages`) with the
   key from `proxy.key`. Each request gets a fresh gateway key and the labels of the request, the

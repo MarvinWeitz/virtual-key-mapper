@@ -1,3 +1,4 @@
+import json
 import os
 from dataclasses import replace
 import tempfile
@@ -8,10 +9,14 @@ from unittest.mock import MagicMock, patch
 from isolation import isolate_tool_configuration
 from virtual_key_mapper.adapters import Credential
 from virtual_key_mapper.errors import CredentialError
+from virtual_key_mapper.integrations.claude import settings_path as claude_settings
+from virtual_key_mapper.integrations.codex import config_path as codex_config
+from virtual_key_mapper.integrations.opencode import config_path as opencode_config
 from virtual_key_mapper.labels import Choice, LabelDefinition
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.repositories import Checkout, RepositoryStore
 from virtual_key_mapper.service import Service
+from virtual_key_mapper.storage import VaultUnavailable
 
 LABELS = (
     LabelDefinition("customer", required=True, values=(Choice("acme", "Acme"), Choice("globex")), strict=True),
@@ -85,6 +90,43 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(CredentialError, "credential vault"):
             self.service.remove_profile()
         self.assertEqual(self.store.get().name, "consulting")
+
+    def test_a_profile_is_removed_with_a_warning_where_no_vault_exists(self):
+        def no_vault(*_):
+            raise VaultUnavailable("No supported OS keyring.")
+
+        service = Service(self.store, notify=self.messages.append, auth_factory=no_vault)
+        self.assertTrue(service.remove_profile())
+        self.assertEqual(self.store.list(), (None, []))
+        self.assertIn("no credential vault is available here", self.messages[0])
+
+    def test_an_invalid_profile_is_signed_out_when_its_sign_in_is_known_and_removed(self):
+        stored = json.loads(self.store.path.read_text(encoding="utf-8"))
+        valid = stored["profiles"]["consulting"]
+        for change, signed_out in (({"labels": "none"}, True), ({"auth": {"type": "unknown"}}, False)):
+            stored["profiles"]["consulting"] = {**valid, **change}
+            self.store.path.write_text(json.dumps(stored), encoding="utf-8")
+            self.auth.reset_mock()
+            self.messages.clear()
+            with self.subTest(change=change):
+                service = Service(self.store, "consulting", notify=self.messages.append, auth_factory=lambda *_: self.auth)
+                self.assertTrue(service.remove_profile())
+                self.assertEqual(self.auth.forget.called, signed_out)
+                self.assertEqual(any("settings are invalid" in message for message in self.messages), not signed_out)
+                self.assertEqual(self.store.invalid(), {})
+
+    def test_a_tool_setup_can_be_removed_after_its_profile(self):
+        with patch("virtual_key_mapper.integrations.opencode._opencode_major", return_value=1), \
+                patch("virtual_key_mapper.integrations.opencode.list_models", return_value=["alias"]):
+            for tool in ("claude", "codex", "opencode"):
+                self.service.setup(tool, "alias")
+        self.service.remove_profile()
+        paths = {"claude": claude_settings(), "codex": codex_config(), "opencode": opencode_config()}
+        for tool, path in paths.items():
+            with self.subTest(tool=tool):
+                self.assertIn("consulting", path.read_text(encoding="utf-8"))
+                Service(self.store, notify=self.messages.append).remove(tool)
+                self.assertNotIn("consulting", path.read_text(encoding="utf-8"))
 
     def test_updating_a_profile_is_checked_and_reloads_it(self):
         self.assertEqual(self.service.labels.keys, ("customer", "project"))

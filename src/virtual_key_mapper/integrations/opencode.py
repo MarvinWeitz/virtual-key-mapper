@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from ..adapters import Api, IntegrationContext
+from ..adapters import Api, IntegrationContext, RemovalContext
 from ..errors import CredentialError
 from ..labels import Attribution
 from ..models import list_models
@@ -298,7 +298,7 @@ class OpenCode:
             *notes,
         ]
 
-    def remove(self, context: IntegrationContext) -> list[str]:
+    def remove(self, context: RemovalContext | IntegrationContext) -> list[str]:
         path = config_path()
         original, data = self._read(path)
         if original is None:
