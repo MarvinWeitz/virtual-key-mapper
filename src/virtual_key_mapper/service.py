@@ -265,8 +265,10 @@ class Service:
         try:
             attribution = self.resolve(directory, checkout, explicit, "ignore")
         except CredentialError as error:
-            return failed_document(config, error, checkout)
-        return show_document(config, attribution, directory, checkout)
+            document = failed_document(config, error, checkout)
+        else:
+            document = show_document(config, attribution, directory, checkout)
+        return {"profile": self.profile.name, **document}
 
     def bindings(self) -> list[dict]:
         """``vkm repo list``: your personal bindings for this profile's gateway."""

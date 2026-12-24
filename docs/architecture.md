@@ -109,8 +109,13 @@ Tools and extensions never see header names or URL paths. They read three JSON c
 | Command | Output |
 | --- | --- |
 | `token --json` | `{"access_token", "expires_at" (number or null), "profile", "user"}` |
-| `repo show --json --directory D [--launch]` | `{"labels": [{"key", "value", "name", "source", "detail", "required", "description"}], "missing", "ignored", "repository", "complete", "headers": {...}, "message", "notices"}`; exit 0 also while labels are missing (`headers` is then empty) or cannot be resolved (`complete: false`, the error as `message`); exit 1 only when the configuration cannot be loaded |
+| `repo show --json --directory D [--launch]` | `{"profile", "labels": [{"key", "value", "name", "source", "detail", "required", "description"}], "missing", "ignored", "repository", "complete", "headers": {...}, "message", "notices"}`; exit 0 also while labels are missing (`headers` is then empty) or cannot be resolved (`complete: false`, the error as `message`); exit 1 only when the configuration cannot be loaded |
 | `profile show [NAME] --json` | `{"name", "gateway": {"type", "url"}, "auth": {...}, "rules", "endpoints": {api: url}}` plus the profile's own `labels` and `outputs` |
+
+A tool that uses the default profile must not mix two answers: after `vkm profile use` they can
+belong to different profiles. `token --json` and `repo show --json` therefore name theirs in `profile`.
+An error that a new sign-in solves names the command (`'vkm login`); the extensions offer
+"Sign in" on that text only.
 
 `vkm serve` returns the same documents over HTTP (`/api/token`, `/api/repository`, `/api/profiles`
 with `{"default", "profiles": [...]}`, and the `--json` outputs of `status`, `labels list`, `labels values`
@@ -391,7 +396,8 @@ sequenceDiagram
 ### Protocol and its safety properties
 
 - **Socket path:** `$VKM_AGENT`, else `$XDG_RUNTIME_DIR/vkm/agent.sock`,
-  else `/tmp/vkm-<uid>/agent.sock`. The extension also sets
+  else `/tmp/vkm-<uid>/agent.sock`, or `~/.cache/vkm/agent.sock` when somebody else has
+  already created `/tmp/vkm-<uid>`. The extension also sets
   `VKM_AGENT` for integrated terminals; tools started elsewhere (the Claude
   extension, Codex) find the same default path.
 - **Privacy:** the extension creates the directory with mode 0700 and refuses to listen if it
@@ -410,6 +416,12 @@ sequenceDiagram
   when a request names none), or, when that is empty, only for the local default profile. A
   container process or a workspace setting cannot reach other local profiles. A failed
   request names its profile, so "Sign in" signs in to exactly that one.
+- **Which remotes:** the companion asks once before a dev container, SSH host or WSL distribution
+  gets anything, because a dev container is defined by the repository that is opened. It
+  recognises the remote by the authority of the window's folders and remembers "Allow" in its own
+  storage on the local machine (`src/consent.ts`); a refusal counts until the window is reloaded.
+  This is a question to the user, not a sandbox: VS Code itself trusts the extensions of a
+  remote it is connected to.
 - **Several windows on one container:** only one serves the socket; others see it answering
   (`Busy`) and retry every 30 s, taking over when the serving window closes. A stale socket
   of ours from a crashed window is replaced; anything else at the path is refused, never
@@ -440,7 +452,10 @@ and VS Code hides machine-scoped user values in remote windows. That hides it fr
 companion too, even though the companion runs locally, so the companion has its own
 `vkm.localCommand` with `application` scope, which is always read from the local
 user settings. Inside the container the main extension uses `vkm` from `PATH`
-unless a Remote setting says otherwise.
+unless a Remote setting says otherwise. `vkm.profile` is `machine`-scoped too, so a repository's
+workspace settings cannot send prompts to another of the user's gateways. Both extensions
+start the CLI in the home folder: a bare `vkm` or `python -m virtual_key_mapper` started in the
+workspace could run a file of the repository instead.
 
 ## 7. Tools
 
@@ -564,9 +579,12 @@ The extension registers a `LanguageModelChatProvider` (stable since VS Code 1.10
 `vkm`. Copilot Chat lists these models in ask, edit and agent mode (tool calling
 is declared), subject to the organization's "Bring Your Own Language Model Key" policy.
 
-- **Endpoint:** `profile show --json` → `endpoints["openai-chat"]`; models from
+- **Endpoint:** `profile show NAME --json` → `endpoints["openai-chat"]`, for the profile the token
+  names and fetched together with it, so a token never goes to another profile's gateway; models from
   `<endpoint>/models`; requests stream `<endpoint>/chat/completions` with tools, tool results,
-  `tool_choice` and (opt-in) images. Redirects are refused.
+  `tool_choice` and (opt-in) images. Images in tool results follow in a user message, because a
+  `tool` message carries only text; without `vkm.imageInput` a note takes their place. Redirects are
+  refused. An answer that ends without `finish_reason` or `[DONE]` is reported as broken off.
 - **Credential:** `token --json`, cached until 60 s before expiry and at most 4 minutes; one
   retry with a fresh token after a 401 if nothing was streamed yet. The CLI returns the same
   token until it is due for renewal, so a 401 that survives the retry offers "Sign in".
@@ -574,7 +592,8 @@ is declared), subject to the organization's "Bring Your Own Language Model Key" 
   editor's folder; else the folder chosen in the status bar; else, if all folders have equal
   label values, that one (its headers, so the spend-log metadata names the first folder's
   repository); otherwise requests fail and the status bar asks for a choice. Headers are sent
-  only when the answer is `complete`. Answers are cached 30 s so a `repo bind` takes effect
+  only when the answer is `complete` and for the same profile as the token; otherwise both are
+  asked for again. Answers are cached 30 s so a `repo bind` takes effect
   quickly. The status bar shows the values of all labels with a value, in order (catalogue names
   where known), joined by ` · `, missing required labels in warning style, and `no labels` when
   none are defined; its tooltip lists each label with description and source.

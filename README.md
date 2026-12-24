@@ -421,7 +421,8 @@ long-lived is stored inside it.
    `uv tool install --python 3.12 virtual-key-mapper`, and install `cbs-consulting.vkm` into the
    container (VS Code offers "Install in Dev Container"; or list it under
    `customizations.vscode.extensions` in `devcontainer.json`). Reload the window.
-3. The extension creates a container profile that uses your local sign-in
+3. VS Code asks once whether this container, SSH host or WSL distribution may use your sign-in.
+   After "Allow", the extension creates a container profile that uses it
    (`vkm profile list` shows `forwarded`), with your local profile's own label definitions and
    output overrides and its central rules URL. Do not run `login` in the container.
 

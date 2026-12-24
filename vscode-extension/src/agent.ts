@@ -19,12 +19,24 @@ export interface AgentRequest {
 /** Answers a request with a result object or throws an Error whose message goes back to the CLI. */
 export type Forward = (request: AgentRequest) => Promise<unknown>;
 
-/** The socket path; must match agent_path() in the CLI. */
+/** True when `directory` exists but is not a folder of ours: another user can create one in the shared temp folder. */
+function taken(directory: string): boolean {
+  if (typeof process.getuid !== "function") return false;
+  const info = fs.lstatSync(directory, { throwIfNoEntry: false });
+  return info !== undefined && (!info.isDirectory() || info.uid !== process.getuid());
+}
+
+/**
+ * The socket path; must match agent_path() in the CLI. In the temp folder, or in the home folder when somebody else
+ * has the name there, also while a relay that started then is still using it.
+ */
 export function agentPath(env: NodeJS.ProcessEnv = process.env): string {
   if (env[AGENT_VARIABLE]) return env[AGENT_VARIABLE]!;
   if (env.XDG_RUNTIME_DIR) return path.join(env.XDG_RUNTIME_DIR, "vkm", "agent.sock");
   const user = typeof process.getuid === "function" ? process.getuid() : os.userInfo().username;
-  return path.join(os.tmpdir(), `vkm-${user}`, "agent.sock");
+  const shared = path.join(os.tmpdir(), `vkm-${user}`);
+  const own = path.join(os.homedir(), ".cache", "vkm", "agent.sock");
+  return taken(shared) || (!fs.existsSync(shared) && fs.existsSync(own)) ? own : path.join(shared, "agent.sock");
 }
 
 export function parseRequest(raw: string): AgentRequest {

@@ -13,4 +13,7 @@ vscode-extension/out/
 *.vsix
 vscode-extension/.vscode-test/
 vscode-extension/local/out/
+# Copied from the root by `npm run package`, for the Marketplace
+vscode-extension/CHANGELOG.md
+vscode-extension/local/CHANGELOG.md
 .claude/settings.local.json

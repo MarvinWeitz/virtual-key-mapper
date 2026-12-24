@@ -65,8 +65,9 @@ vkm status
 - `"state": "ready"`: skip to step 5 or 6, whatever the user asked for.
 
 In a dev container, SSH or WSL window, the sign-in comes from the user's own computer through the
-VS Code extensions (`vkm profile list` shows `forwarded`). Don't run `vkm login` there. Follow the
-README section "Dev Containers, SSH and WSL".
+VS Code extensions (`vkm profile list` shows `forwarded`). Don't run `vkm login` there. VS Code
+asks the user once to allow the window; only they can answer. Follow the README section
+"Dev Containers, SSH and WSL".
 
 ## 3. Add a profile
 

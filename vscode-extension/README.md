@@ -14,15 +14,17 @@ Nothing is stored in VS Code.
   `vkm login`.
 - A value for every required label in each workspace folder (`vkm repo show`
   must succeed there). While one is missing, requests fail before anything is sent.
-  See the [labels reference](../docs/labels.md).
+  See the [labels reference](https://github.com/cbs-consulting/virtual-key-mapper/blob/main/docs/labels.md).
 
 ## Settings
 
 - `vkm.command`: how to run the CLI, e.g. `["/path/to/venv/bin/vkm"]`
   or `["python", "-m", "virtual_key_mapper"]`. Default: `["vkm"]` from `PATH`.
-- `vkm.profile`: the profile; empty for the CLI's default.
+- `vkm.profile`: the profile; empty for the CLI's default (`vkm profile use` takes effect within 30 seconds).
+  Set it in your user or remote settings; a workspace cannot choose your profile.
 - `vkm.maxInputTokens`, `vkm.maxOutputTokens`, `vkm.imageInput`:
   what Copilot is told about the models. These are not discovered from the gateway.
+  While `vkm.imageInput` is off, images in tool results are left out and the model is told so.
 
 ## Use
 
