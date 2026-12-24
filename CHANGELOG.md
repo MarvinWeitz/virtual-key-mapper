@@ -18,10 +18,13 @@ the date.
 - `vkm serve --proxy` lets tools that know nothing about vkm use the gateway: point their base URL
   at `http://127.0.0.1:47474/openai-chat` (or `openai-responses`, `anthropic-messages`) with the
   key from `proxy.key`. Each request gets a fresh gateway key and the labels of the request, the
-  `--label` values or the folder; it is refused while a required label has no value.
+  `--label` values or the folder; it is refused while a required label has no value. Only model
+  requests are forwarded, a changed default profile applies at once with its own key, and an answer
+  that the gateway breaks off does not look finished.
 - `vkm ui` opens a setup page in your browser: add your gateway, sign in, connect Claude Code,
   Codex and OpenCode with a model from the list, and assign the labels of your repositories without
-  the command line. It runs on your computer only, until you stop it.
+  the command line. It runs on your computer only, until you stop it, and the link it opens works
+  once, so other users of the computer cannot use it.
 - `vkm serve` gives local apps and scripts the same information as the commands over HTTP on
   `127.0.0.1`: a current token, a folder's labels and request headers, the labels and their
   values, the models and the sign-in state. Each start makes a new token that only you can read.

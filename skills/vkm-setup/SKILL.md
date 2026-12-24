@@ -146,7 +146,9 @@ The proxy takes each request's labels from, in this order:
 2. the `--label KEY=VALUE` values given at start;
 3. the folder in the request's `X-Vkm-Directory` header, or else the folder the proxy started in.
 
-A request is refused while a required label has no value.
+A request is refused while a required label has no value. Only model requests are forwarded; a 404
+that lists the allowed paths usually means that the tool's base URL is wrong, for example with a
+version such as `v1` added at the end.
 
 ## 6. Assign the labels of a repository
 

@@ -3,6 +3,7 @@ import io
 import json
 from dataclasses import replace
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -18,7 +19,7 @@ from virtual_key_mapper.adapters import Credential
 from virtual_key_mapper.labels import Choice, LabelDefinition, OutputOverride
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.repositories import Checkout
-from virtual_key_mapper.server import STATE_FILE, Api, Server, remove_state, write_state
+from virtual_key_mapper.server import CODE_SECONDS, STATE_FILE, Api, Server, remove_state, serve, write_state
 from virtual_key_mapper.service import Service
 
 LABELS = (LabelDefinition("customer", required=True), LabelDefinition("project", values=(Choice("shop", "Web shop"),)))
@@ -270,6 +271,47 @@ class ServerTests(unittest.TestCase):
             {"name": "shop", "path": str(self.work / "shop"), "git": True},
         ])
         self.assertTrue(self.get(f"/api/folders?directory={quote(str(self.work / 'shop'))}")[1]["result"]["git"])
+
+    def test_a_code_gives_the_page_the_token_once_and_for_a_short_time(self):
+        code = self.server.new_code()
+        self.assertEqual(self.get("/api/session", method="POST", body={"code": "wrong"}, token=None)[0], 403)
+        self.assertEqual(self.get("/api/session", method="POST", body={"code": code}, Origin="https://attacker.example")[0], 403)
+        self.assertEqual(self.get("/api/session", method="POST", body={"code": code}, token=None)[1]["result"], {"token": TOKEN})
+        status, body = self.get("/api/session", method="POST", body={"code": code}, token=None)
+        self.assertEqual(status, 403)
+        self.assertIn("already used", body["error"])
+        with patch("virtual_key_mapper.server.time.monotonic", return_value=0.0):
+            code = self.server.new_code()
+        with patch("virtual_key_mapper.server.time.monotonic", return_value=CODE_SECONDS + 1.0):
+            self.assertFalse(self.server.redeem(code))
+
+    def test_the_browser_gets_a_code_and_never_the_token(self):
+        for opened in (True, False):
+            notes = []
+            with self.subTest(opened=opened), patch("virtual_key_mapper.server.webbrowser.open", return_value=opened) as browser, \
+                    patch.object(Server, "serve_forever", side_effect=KeyboardInterrupt), \
+                    patch("virtual_key_mapper.server.signal.signal"), \
+                    patch("virtual_key_mapper.server.secrets.token_urlsafe", side_effect=["the-token", "the-code"]):
+                serve(self.store, self.work, 0, notes.append, browser=True)
+                self.assertTrue(browser.call_args.args[0].endswith("/#code=the-code"))
+                self.assertEqual(any("#token=the-token" in note for note in notes), not opened)
+
+    def test_the_port_belongs_to_one_server(self):
+        with self.assertRaises(OSError):
+            Server(self.server.api, TOKEN, self.server.port)
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with self.assertRaises(OSError):
+                other.bind(("127.0.0.1", self.server.port))
+                other.listen()
+
+    def test_an_unexpected_error_names_its_place_but_not_its_text(self):
+        self.auth.status.side_effect = ValueError("Bearer secret")
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(self.get("/api/status")[0], 500)
+        self.assertIn("GET /api/status failed unexpectedly: ValueError", output.getvalue())
+        self.assertIn("service.py", output.getvalue())
+        self.assertNotIn("Bearer secret", output.getvalue())
 
     def test_the_state_file_names_url_and_token_and_is_removed_only_by_its_server(self):
         path = write_state(self.store, self.server)

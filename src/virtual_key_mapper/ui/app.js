@@ -24,14 +24,18 @@ function element(tag, properties = {}, children = []) {
 
 // Talking to the server
 
-function readToken() {
-  const match = location.hash.match(/token=([A-Za-z0-9_-]+)/);
-  if (match) {
-    history.replaceState(null, "", location.pathname);  // Keep the key out of the address bar and bookmarks.
-    try { sessionStorage.setItem("vkm-token", match[1]); } catch (error) { /* Private windows may refuse. */ }
-    return match[1];
+// The key from the address: the link that vkm ui opens has a code that is exchanged for it once.
+async function readToken() {
+  const given = new URLSearchParams(location.hash.slice(1));
+  const code = given.get("code");
+  let token = given.get("token");
+  if (!code && !token) {
+    try { return sessionStorage.getItem("vkm-token"); } catch (error) { return null; }
   }
-  try { return sessionStorage.getItem("vkm-token"); } catch (error) { return null; }
+  history.replaceState(null, "", location.pathname);  // Keep the key out of the address bar and bookmarks.
+  if (code) token = (await api("/session", { method: "POST", body: { code }, profile: false })).token;
+  try { sessionStorage.setItem("vkm-token", token); } catch (error) { /* Private windows may refuse. */ }
+  return token;
 }
 
 async function api(path, { method = "GET", body, query = {}, profile = true } = {}) {
@@ -40,7 +44,7 @@ async function api(path, { method = "GET", body, query = {}, profile = true } = 
   for (const [name, value] of Object.entries(query)) {
     for (const item of [].concat(value)) if (item !== undefined && item !== null) params.append(name, item);
   }
-  const headers = { Authorization: `Bearer ${state.token}` };
+  const headers = state.token ? { Authorization: `Bearer ${state.token}` } : {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const search = params.toString();
   const response = await fetch(`/api${path}${search ? `?${search}` : ""}`, {
@@ -396,8 +400,8 @@ async function loadBindings() {
 
 // Start
 
-function start() {
-  state.token = readToken();
+async function start() {
+  try { state.token = await readToken(); } catch (error) { show(error.message, "error"); }
   if (!state.token) {
     $("#no-token").hidden = false;
     return;
