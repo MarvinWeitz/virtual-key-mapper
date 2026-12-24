@@ -9,7 +9,7 @@ from virtual_key_mapper.labels import (
     parse_definitions, parse_launch_marker, validate_key, validate_value,
 )
 
-TAGS, METADATA = "x-litellm-tags", "x-litellm-spend-logs-metadata"
+TAGS, METADATA, CUSTOMER_ORG = "x-litellm-tags", "x-litellm-spend-logs-metadata", "x-litellm-customer-org-alias"
 
 
 def central(*items):
@@ -165,7 +165,34 @@ class ConfigTests(unittest.TestCase):
             METADATA: '{"labels":{"customer":"acme","project":"web"},"repository":"github.com/acme/r\\u00e9po",'
                       '"sources":{"customer":"file","project":"file"}}',
         })
-        self.assertEqual(labels.header_names(), (TAGS, METADATA))
+        self.assertEqual(labels.header_names(), (TAGS, METADATA, CUSTOMER_ORG))
+
+    def test_the_customer_output_is_off_until_a_format_switches_it_on(self):
+        values = attribution(customer="acme", project="web")
+        self.assertNotIn(CUSTOMER_ORG, config([CUSTOMER, PROJECT]).headers(values))
+        switched = LabelConfig.build(
+            OUTPUTS, central_labels=central(CUSTOMER, PROJECT), central_outputs={"customer": OutputOverride(("${customer}",))},
+        )
+        headers = switched.headers(values)
+        self.assertEqual((headers[CUSTOMER_ORG], headers[TAGS]), ("acme", "customer:acme,project:web"))
+        optional = LabelConfig.build(
+            OUTPUTS, central_labels=central(CUSTOMER, PROJECT), central_outputs={"customer": OutputOverride(("${project}",))},
+        )
+        self.assertNotIn(CUSTOMER_ORG, optional.headers(attribution(customer="acme", project=None)))
+        with self.assertRaises(CredentialError) as error:
+            LabelConfig.build(
+                OUTPUTS, central_labels=central(CUSTOMER, PROJECT),
+                central_outputs={"customer": OutputOverride(("${customer}", "${customer}:${project}"))},
+            )
+        self.assertIn("at most 1 entries", str(error.exception))
+        long = LabelConfig.build(
+            OUTPUTS, central_labels=central(CUSTOMER), central_outputs={"customer": OutputOverride(("org-${customer}",))},
+        )
+        with self.assertRaises(CredentialError) as error:
+            long.headers(attribution(customer="a" * 256))
+        self.assertIn("1-256", str(error.exception))
+        mine = LabelConfig.build(OUTPUTS, central_labels=central(CUSTOMER), profile_outputs={"customer": OutputOverride(("${customer}",))})
+        self.assertEqual(mine.headers(attribution(customer="acme"))[CUSTOMER_ORG], "acme")
 
     def test_optional_entries_without_a_value_are_dropped_and_an_empty_list_is_omitted(self):
         labels = config([CUSTOMER, PROJECT], tags=["${customer}", "${customer}:${project}"])

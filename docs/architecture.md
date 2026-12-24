@@ -56,7 +56,7 @@ for both; the tools and extensions only consume its outputs.
 | `repositories.py` | Git identity normalization, `find_checkout`, personal label bindings (`repositories.json`) |
 | `auth/litellm_oauth.py`, `auth/litellm_sso.py` | LiteLLM native SSO client; session renewal and locking |
 | `auth/forwarded.py` | Credentials relayed from the local machine (Dev Containers) |
-| `gateways/litellm.py` | LiteLLM endpoints, the `tags` and `metadata` outputs, the `/tag/list` catalogue |
+| `gateways/litellm.py` | LiteLLM endpoints, the `tags`, `metadata` and `customer` outputs, the `/tag/list` catalogue |
 | `integrations/claude.py`, `codex.py`, `opencode.py` | Tool setup, launch and (Claude) the prompt guard |
 | `shells.py` | Per-directory shell hooks for environment-driven tools (Codex) |
 | `service.py` | One profile's operations as data (sign-in, labels, repositories), shared by the commands and the local server |
@@ -301,12 +301,15 @@ automatic `<Header>: <value>` tags (`User-Agent: ...`) and invalid names are dro
 
 ### Attribution headers
 
-A gateway adapter declares its outputs; the core fills them. The LiteLLM adapter has two:
+A gateway adapter declares its outputs; the core fills them. An output may be off by default
+(for a gateway feature that needs a licence) and may limit its number of entries and their length.
+The LiteLLM adapter has three:
 
 | Output | Kind | Header | Default |
 | --- | --- | --- | --- |
 | `tags` | `list` | `x-litellm-tags` | one `KEY:${KEY}` entry per label, in order |
 | `metadata` | `json` | `x-litellm-spend-logs-metadata` | on |
+| `customer` | `list` (one entry, 256 characters) | `x-litellm-customer-org-alias` | off |
 
 ```text
 x-litellm-tags: customer:acme,project:webshop
@@ -510,7 +513,7 @@ model_provider = "vkm"
 [model_providers.vkm]
 base_url = "https://gateway.example/v1"
 wire_api = "responses"
-env_http_headers = { "x-litellm-tags" = "VKM_HEADER_X_LITELLM_TAGS", "x-litellm-spend-logs-metadata" = "VKM_HEADER_X_LITELLM_SPEND_LOGS_METADATA" }
+env_http_headers = { "x-litellm-tags" = "VKM_HEADER_X_LITELLM_TAGS", "x-litellm-spend-logs-metadata" = "VKM_HEADER_X_LITELLM_SPEND_LOGS_METADATA", "x-litellm-customer-org-alias" = "VKM_HEADER_X_LITELLM_CUSTOMER_ORG_ALIAS" }
 
 [model_providers.vkm.auth]
 command = "/path/to/python"

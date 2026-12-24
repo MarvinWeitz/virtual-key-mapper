@@ -267,6 +267,11 @@ vkm profile update work --output-off metadata
 vkm profile update work --output-default tags
 ```
 
+With LiteLLM's Customer Management, a label can also name the customer each request is charged
+to. This is off by default; switch it on with
+`vkm profile update work --output 'customer=${customer}'` or in the central document
+([docs/labels.md](docs/labels.md#gateway-features-that-are-off-by-default)).
+
 An entry that uses an optional label without a value is left out; `$$` is a literal `$`.
 Formats that could make one label's value look like another's are refused, as is any setup in
 which a required label reaches no output. The rules are in

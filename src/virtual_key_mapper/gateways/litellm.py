@@ -10,6 +10,9 @@ from ..transport import JsonTransport
 TAG_HEADER = "x-litellm-tags"
 # LiteLLM stores this JSON with each spend log entry (litellm_pre_call_utils, spend_logs_metadata).
 SPEND_METADATA_HEADER = "x-litellm-spend-logs-metadata"
+# LiteLLM Customer Management (1.111+): the customer organization a request is charged to, by alias
+# (customer_hierarchy_auth.CUSTOMER_ORG_ALIAS_HEADER; at most 256 characters, CustomerIdentifier).
+CUSTOMER_HEADER = "x-litellm-customer-org-alias"
 # Tags LiteLLM adds by itself (litellm_logging._get_user_agent_tags); extra_spend_tag_headers must stay
 # empty (docs/architecture.md, Gateway requirements), so other "Name: value" tags remain valid.
 _AUTOMATIC_TAG = re.compile(r"User-Agent: ", re.IGNORECASE)
@@ -24,6 +27,8 @@ def _reserved(tag: str) -> bool:
 OUTPUTS = (
     Output("tags", LIST, TAG_HEADER, lambda keys: tuple(f"{key}:${{{key}}}" for key in keys), _reserved),
     Output("metadata", JSON, SPEND_METADATA_HEADER),
+    # Off until a format names it: customers past the free tier need a LiteLLM Enterprise licence.
+    Output("customer", LIST, CUSTOMER_HEADER, on=False, max_entries=1, max_length=256),
 )
 
 
@@ -58,7 +63,7 @@ def list_tags(profile: Profile, token: str, *, transport: JsonTransport | None =
 
 
 class LiteLLMGateway:
-    """A LiteLLM proxy: Anthropic and OpenAI APIs on one origin, labels as request tags and spend-log metadata."""
+    """A LiteLLM proxy: Anthropic and OpenAI APIs on one origin, labels as tags, spend-log metadata and optionally a customer."""
 
     def __init__(self, profile: Profile) -> None:
         self.profile = profile

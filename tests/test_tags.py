@@ -43,7 +43,8 @@ class TagTests(unittest.TestCase):
                                              '"repository":"github.com/acme/r\\u00e9po","sources":{"customer":"rules","project":"explicit"}}',
         })
         self.assertTrue(all(value.isascii() for value in headers.values()))
-        self.assertEqual(set(headers), set(labels_config().header_names()))
+        # The customer output is off by default, so only its name is known ahead of time.
+        self.assertEqual(set(labels_config().header_names()), {*headers, "x-litellm-customer-org-alias"})
         context = IntegrationContext(self.profile, gateway, "")
         self.assertEqual(context.headers(Attribution()), {"x-litellm-spend-logs-metadata": '{"labels":{},"sources":{}}'})
         self.assertEqual(context.headers(None), {})

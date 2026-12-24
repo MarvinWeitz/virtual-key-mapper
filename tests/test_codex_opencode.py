@@ -26,6 +26,7 @@ from live import unavailable
 
 TAG = header_variable("x-litellm-tags")
 METADATA = header_variable("x-litellm-spend-logs-metadata")
+CUSTOMER_ORG = header_variable("x-litellm-customer-org-alias")
 
 
 class ToolTestCase(unittest.TestCase):
@@ -52,7 +53,7 @@ class CodexSetupTests(ToolTestCase):
         self.assertEqual((config["model_provider"], config["model"], config["approval_policy"]), ("vkm", "alias", "never"))
         provider = config["model_providers"]["vkm"]
         self.assertEqual(provider["base_url"], "https://gateway.example/v1")
-        self.assertEqual(provider["env_http_headers"], {"x-litellm-tags": TAG, "x-litellm-spend-logs-metadata": METADATA})
+        self.assertEqual(provider["env_http_headers"], {"x-litellm-tags": TAG, "x-litellm-spend-logs-metadata": METADATA, "x-litellm-customer-org-alias": CUSTOMER_ORG})
         self.assertEqual(provider["auth"]["command"], sys.executable)
         self.assertEqual(provider["auth"]["args"][-4:], ["token", "--profile", "unit", "--require-attribution-env"])
         self.assertIn(str(self.home), provider["auth"]["args"])
@@ -65,7 +66,7 @@ class CodexSetupTests(ToolTestCase):
         profile = Profile("unit", "https://gateway.example", {"team_id": "t"}, outputs={"metadata": OutputOverride(None, False)})
         Codex().setup(IntegrationContext(profile, gateway_for(profile), "secret", self.home))
         provider = tomllib.loads(codex_config().read_text(encoding="utf-8"))["model_providers"]["vkm"]
-        self.assertEqual(provider["env_http_headers"], {"x-litellm-tags": TAG, "x-litellm-spend-logs-metadata": METADATA})
+        self.assertEqual(provider["env_http_headers"], {"x-litellm-tags": TAG, "x-litellm-spend-logs-metadata": METADATA, "x-litellm-customer-org-alias": CUSTOMER_ORG})
 
     def test_setup_refuses_another_provider_and_keeps_an_existing_model(self):
         path = codex_config()
@@ -124,7 +125,7 @@ class OpenCodeSetupTests(ToolTestCase):
         plugin = self.home / "opencode" / "vkm-unit.js"
         self.assertEqual(config["plugin"][1], plugin.as_uri())
         self.assertIn('"profile": "unit"', plugin.read_text(encoding="utf-8"))
-        self.assertIn('"headers": ["x-litellm-tags", "x-litellm-spend-logs-metadata"]', plugin.read_text(encoding="utf-8"))
+        self.assertIn('"headers": ["x-litellm-tags", "x-litellm-spend-logs-metadata", "x-litellm-customer-org-alias"]', plugin.read_text(encoding="utf-8"))
         self.assertIn('"repo", "show", "--json", "--launch"', plugin.read_text(encoding="utf-8"))
         self.assertNotIn("secret", plugin.read_text(encoding="utf-8"))
         self.setup_opencode(listed=["alias"])
@@ -245,7 +246,7 @@ class CliTests(ToolTestCase):
         self.assertEqual((result, stdout), (0, "token-secret\n"))
 
     def test_repo_show_env_sets_or_unsets_the_header_variables(self):
-        unset = [f"unset {TAG}", f"unset {METADATA}", f"unset {ATTRIBUTION_VARIABLE}"]
+        unset = [f"unset {TAG}", f"unset {METADATA}", f"unset {CUSTOMER_ORG}", f"unset {ATTRIBUTION_VARIABLE}"]
         result, stdout, stderr, _ = self.call("repo", "show", "--env", "bash", "--directory", str(self.folder))
         self.assertEqual(result, 0)
         self.assertEqual(stdout.splitlines(), unset)  # The required customer has no value: nothing is set.
@@ -271,7 +272,7 @@ class CliTests(ToolTestCase):
 
     def test_repo_show_env_unsets_everything_when_the_labels_cannot_be_resolved(self):
         stale = {TAG: "customer:stale", "VKM_HEADER_X_OLD": "x", ATTRIBUTION_VARIABLE: "1"}
-        expected = [f"unset {name}" for name in (TAG, METADATA, "VKM_HEADER_X_OLD", ATTRIBUTION_VARIABLE)]
+        expected = [f"unset {name}" for name in (TAG, METADATA, CUSTOMER_ORG, "VKM_HEADER_X_OLD", ATTRIBUTION_VARIABLE)]
         with patch("virtual_key_mapper.service.resolve_labels", side_effect=RuntimeError("boom")):
             result, stdout, stderr, _ = self.call("repo", "show", "--env", "bash", "--directory", str(self.folder), environ=stale)
         self.assertEqual((result, stdout.splitlines()), (0, expected))

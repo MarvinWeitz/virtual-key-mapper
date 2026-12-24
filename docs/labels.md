@@ -156,10 +156,36 @@ format never chooses a header.
 | --- | --- | --- | --- | --- |
 | `list` | a string or a list of strings | `tags` | `x-litellm-tags` | one `KEY:${KEY}` entry per label, in order |
 | `json` | none (on or off) | `metadata` | `x-litellm-spend-logs-metadata` | on |
+| `list` | one string | `customer` | `x-litellm-customer-org-alias` | off |
 
 The metadata is `{"labels": {KEY: VALUE}, "sources": {KEY: SOURCE}, "repository": "..."}`
 (`repository` only inside a Git checkout with an origin), serialised compactly with sorted keys and
 ASCII escapes. It is sent even when no label has a value.
+
+### Gateway features that are off by default
+
+Some gateway features need a licence or server setup that not every gateway has, so their outputs
+are off until a format switches them on. Tags and metadata are sent as before.
+
+- **LiteLLM customers** (`customer`): LiteLLM's Customer Management (version 1.111 or later)
+  charges each request to the customer organization named in `x-litellm-customer-org-alias`. The
+  customer then has its own budget and usage in LiteLLM. A name LiteLLM has not seen before becomes
+  a new customer, so use a label with `strict` values. Without a LiteLLM Enterprise licence,
+  LiteLLM tracks at most 5 customers and stops tracking new ones after that; requests still go
+  through. The output takes one entry of at most 256 characters:
+
+  ```json
+  "outputs": {"litellm": {"customer": {"format": "${customer}"}}}
+  ```
+
+  ```bash
+  vkm profile update work --output 'customer=${customer}'
+  ```
+
+  Codex and OpenCode list the headers they may send when they are set up, so run `vkm setup codex`
+  and `vkm setup opencode` again once after upgrading vkm.
+
+### Overrides
 
 An output is overridden with `{"format": ...}` or switched off with `{"enabled": false}`, in the
 central document (per gateway type, wins) or the profile:

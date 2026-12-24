@@ -7,6 +7,10 @@ the date.
 
 ## Unreleased
 
+- A label can name the LiteLLM customer each request is charged to, for gateways that use
+  LiteLLM's Customer Management. It is off by default and tags are sent as before; switch it on with
+  `vkm profile update NAME --output 'customer=${customer}'` or in the central rules. Run
+  `vkm setup codex` and `vkm setup opencode` again once so they can send it.
 - New agent skill `vkm-setup`: a coding agent can now set up vkm for you. It checks the
   installation, adds your gateway profile, has you sign in, connects Claude Code, Codex, OpenCode
   or other tools through the local proxy, and assigns a repository's labels. Install it as the
