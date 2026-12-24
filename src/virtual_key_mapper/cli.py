@@ -82,6 +82,8 @@ def _pick(context: Context, definition: LabelDefinition) -> str:
     """Ask for one value: a listed one when values are offered, otherwise any valid typed value."""
     key = definition.key
     choices, origin = context.offered(definition)
+    # A number may be typed for a position only while it cannot also be one of the values (customer IDs 10, 3 and 1).
+    numbered = not any(choice.id.isdecimal() and 1 <= int(choice.id) <= len(choices) for choice in choices or ())
     description = f" - {json.dumps(definition.description)}" if definition.description else ""
     notify(f"Label {key}{description}")
     if choices:
@@ -89,8 +91,8 @@ def _pick(context: Context, definition: LabelDefinition) -> str:
             notify("The gateway's list is not an authorization list. Choose the approved value:")
         for index, choice in enumerate(choices, 1):
             text = choice.name or choice.description
-            notify(f"{index}. {json.dumps(choice.id)}{f' - {json.dumps(text)}' if text else ''}")
-        print(f"{key} (number or exact value): ", end="", file=sys.stderr, flush=True)
+            notify(f"{f'{index}.' if numbered else '-'} {json.dumps(choice.id)}{f' - {json.dumps(text)}' if text else ''}")
+        print(f"{key} ({'number or exact value' if numbered else 'exact value'}): ", end="", file=sys.stderr, flush=True)
     else:
         if origin == "catalogue":
             notify(f"The gateway lists no values for '{key}'.")
@@ -99,11 +101,11 @@ def _pick(context: Context, definition: LabelDefinition) -> str:
     if not answer or len(answer) > MAX_VALUE:
         raise CredentialError(f"No value chosen for '{key}'; nothing was saved. Pass --label {key}=VALUE instead.")
     if choices:
-        if answer.isascii() and answer.isdecimal() and 1 <= int(answer) <= len(choices):
+        if numbered and answer.isascii() and answer.isdecimal() and 1 <= int(answer) <= len(choices):
             return choices[int(answer) - 1].id
         if any(choice.id == answer for choice in choices):
             return answer
-        raise CredentialError(f"Invalid choice for '{key}'; choose a displayed value or number, or pass --label {key}=VALUE.")
+        raise CredentialError(f"Invalid choice for '{key}'; choose a displayed value{' or number' if numbered else ''}, or pass --label {key}=VALUE.")
     return validate_value(answer, key)
 
 
@@ -702,7 +704,7 @@ def parser() -> argparse.ArgumentParser:
                 "--shared", action="store_true",
                 help="Write .vkm at the checkout root (or the directory outside Git) to commit for your team.",
             )
-            command.add_argument("--replace", action="store_true", help="Change values your binding already has.")
+            command.add_argument("--replace", action="store_true", help="Change values your binding, or with --shared the .vkm file, already has.")
         if action == "unbind":
             command.add_argument("--label", action="append", metavar="KEY", help="Remove only this label; repeat for more.")
         command.set_defaults(handler=handler)

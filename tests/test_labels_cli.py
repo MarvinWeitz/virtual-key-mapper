@@ -243,6 +243,20 @@ class LabelCliTests(unittest.TestCase):
         self.assertEqual(launch.call_args.args[2].values, {"customer": "acme"})
         self.assertIn('1. "acme" - "Acme"', self.stderr.getvalue())
 
+    def test_numeric_values_are_chosen_by_value_and_never_by_position(self):
+        self.use(LabelDefinition("customer", required=True, values=(Choice("10"), Choice("3"), Choice("1"))))
+        for answer in ("1", "3", "10"):
+            self.unbind()
+            with self.subTest(answer=answer), self.terminal(answer + "\n"):
+                self.assertEqual(self.call("run", "claude"), 0)
+                self.assertEqual(self.bound(), {"customer": answer})
+        self.assertIn("customer (exact value): ", self.stderr.getvalue())
+        self.assertNotIn('1. "10"', self.stderr.getvalue())
+        self.unbind()
+        with self.terminal("2\n"):
+            self.assertEqual(self.call("run", "claude"), 1)
+        self.assertEqual(self.bound(), {})
+
     def test_without_catalogue_entries_the_picker_accepts_a_valid_typed_value(self):
         for catalogue in ([], [Choice("unrelated")]):
             self.unbind()
@@ -430,7 +444,10 @@ class LabelCliTests(unittest.TestCase):
         self.assertEqual(self.show(self.checkout)[1]["labels"][0]["source"], "file")
         with patch("virtual_key_mapper.cli.find_checkout", return_value=self.checkout):
             self.assertEqual(self.call("repo", "bind", "--label", "customer=mine"), 0)
-            self.assertEqual(self.call("repo", "bind", "--shared", "--label", "customer=other"), 0)
+            self.assertEqual(self.call("repo", "bind", "--shared", "--label", "customer=other"), 1)
+            self.assertIn("already has a different value for: customer", self.stderr.getvalue())
+            self.assertIn('customer = "file"', (self.work / ".vkm").read_text(encoding="utf-8"))
+            self.assertEqual(self.call("repo", "bind", "--shared", "--replace", "--label", "customer=other"), 0)
         self.assertIn("'customer' still comes from local", self.stderr.getvalue())
         self.assertEqual(self.show(self.checkout)[1]["labels"][0]["value"], "mine")
         with patch.dict(os.environ, {"VKM_LABEL_CUSTOMER": "env", "VKM_LABEL_TEAM": "x"}):

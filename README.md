@@ -205,7 +205,8 @@ For each defined key, the first source with a value wins:
    parent's). Inside your home folder the search stops below home, so a file in home or above
    it never applies (`repo bind --shared` refuses to write one there); for folders outside home,
    such as `/workspaces` in a dev container or another drive on Windows, it goes up to the root
-   of the drive;
+   of the drive, but skips another user's file in a folder anyone can write to, such as `/tmp`.
+   Changing a value the file already has needs `--replace`;
 5. a central rule (below).
 
 `--label KEY=` on the command line, `""` in a `.vkm` and `null` in a rule mean "no value here,

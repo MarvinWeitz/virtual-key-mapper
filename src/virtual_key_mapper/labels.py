@@ -448,7 +448,10 @@ class Label:
 
 @dataclass(frozen=True)
 class Ignored:
-    """A value that is not used: ``reason`` is "unknown label" or "source not allowed"."""
+    """A value that is not used: ``reason`` is "unknown label" or "source not allowed".
+
+    A .vkm file that is skipped as a whole has the file name as ``key``, no value and its own reason.
+    """
 
     key: str
     value: str | None
@@ -548,7 +551,10 @@ def metadata(attribution: Attribution) -> dict:
 def _merge(
     central: Sequence[LabelDefinition], profile: Sequence[LabelDefinition],
 ) -> tuple[tuple[LabelDefinition, ...], list[str]]:
-    """Central labels in document order, then profile labels; a profile label that collides is dropped."""
+    """Central labels in document order, then profile labels; a profile label that collides or does not fit is dropped.
+
+    Only optional labels are dropped to stay within MAX_LABELS: without a required one, requests it should block would go out.
+    """
     names = {env_name(definition.key): definition.key for definition in central}
     merged, notices = list(central), []
     for definition in profile:
@@ -559,6 +565,14 @@ def _merge(
             )
             continue
         merged.append(definition)
+    excess = max(0, len(merged) - MAX_LABELS)
+    optional = [item for item in merged if item.origin == "profile" and not item.required]
+    for definition in optional[::-1][:excess]:
+        merged.remove(definition)
+        notices.append(
+            f"The profile label '{definition.key}' is ignored: at most {MAX_LABELS} labels can be used, "
+            f"and the central rules define {len(central)}."
+        )
     return check_definitions(merged, "Labels of the central rules and the profile"), notices
 
 
@@ -655,8 +669,12 @@ class LabelConfig:
                 )
         for item in lists:
             for entry in item.formats:
-                if not entry.keys and item.output.reserved(entry.render({})):
-                    problems.append(f"Output '{item.output.name}': {json.dumps(entry.text)} is reserved by the gateway.")
+                # With any value ("x"): text the gateway reserves whatever the label is set to, such as a prefix.
+                if item.output.reserved(entry.render(dict.fromkeys(entry.keys, "x"))):
+                    problems.append(
+                        f"Output '{item.output.name}': {json.dumps(entry.text)} is reserved by the gateway; "
+                        "rename the label or change the format."
+                    )
         if problems:
             raise CredentialError("Invalid label configuration: " + " ".join(problems))
         return cls(definitions, tuple(effective), tuple(notices), rules)
