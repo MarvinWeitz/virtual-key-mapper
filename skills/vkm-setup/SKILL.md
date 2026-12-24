@@ -184,5 +184,6 @@ the terminal, so prefer passing the values. Run `vkm repo show` again to confirm
 | `setup` refuses to replace a credential setup | Show the message; `--replace` only with the user's agreement. |
 | The gateway refuses requests after a long pause | `vkm status`; if not ready, the user runs `vkm login` again. |
 | Claude Code is blocked with `ANTHROPIC_BASE_URL in … sends Claude Code to …` | The repository's own Claude settings name another server. Tell the user; `vkm run claude` uses the gateway there. Don't change the repository's settings without asking. |
-| Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). |
+| Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). In a script, start Codex with `vkm run codex`. |
+| Codex still sends the old labels | Codex keeps the labels it started with; start it again. |
 | A command is unknown | Upgrade vkm (step 1). |

@@ -2,12 +2,12 @@
 
 Codex has no per-repository way to set provider headers (project config may not touch providers), so
 attribution header values come from environment variables (one per header, unset when the header is
-omitted), set per directory by ``shell-init`` or by ``run codex`` together with ``VKM_ATTRIBUTION=1``.
-The token command is called with ``--require-attribution-env`` and refuses without that variable.
-Codex then sends the request without a credential, which the gateway rejects: nothing goes through
-without its labels. Setup lists every header the adapter can send, so later changes to the label
-definitions or outputs need no new setup. Codex reruns the command every ``refresh_interval_ms`` and
-once after a 401.
+omitted), set per directory and at each start by ``shell-init`` or by ``run codex`` together with
+``VKM_ATTRIBUTION=1``. The token command is called with ``--require-attribution-env`` and refuses without
+that variable, or when the values are not the current ones of the folder Codex was started in. Codex
+then sends the request without a credential, which the gateway rejects: nothing goes through without
+its labels. Setup lists every header the adapter can send, so later changes to the label definitions or
+outputs need no new setup. Codex reruns the command every ``refresh_interval_ms`` and once after a 401.
 
 Both must come from the session's own environment. Interactive Codex (0.162+) otherwise runs sessions
 in a shared background daemon that keeps the environment of the terminal that started it: requests

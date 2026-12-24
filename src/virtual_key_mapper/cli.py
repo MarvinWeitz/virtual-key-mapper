@@ -19,7 +19,7 @@ from .labels import (
 from .profiles import Profile, ProfileStore, default_home, with_label, with_output, without_label
 from .integrations.common import (
     ATTRIBUTION_VARIABLE, HEADER_PREFIX, header_environment, header_variable, launch_labels,
-    require_attribution_environment,
+    require_attribution_environment, require_current_attribution,
 )
 from .integrations.claude import GUARD_SECONDS, PROFILE_VARIABLE, RELOAD_SECONDS, REQUIRE_GATEWAY
 from .registry import AUTH, GATEWAYS, INTEGRATIONS, auth_for, gateway_for, gateway_outputs
@@ -28,7 +28,7 @@ from .resolve import load_config, missing_error
 from .proxy import PROXY_PORT, Proxy, proxy_key
 from .server import serve
 from .service import CLAUDE, SOURCE_OPTIONS, Service, add_profile, check_profile, checkout_origin, profile_document
-from .shells import SHELLS, assignments, hook, pwsh_loader, without_daemon
+from .shells import SHELLS, assignments, fresh_start, hook, pwsh_loader
 from .storage import NativeKeyring
 
 
@@ -264,10 +264,23 @@ def login(context: Context) -> None:
     print(f"Signed in as {credential.user} for '{context.profile.name}'.")
 
 
+def _require_attribution(context: Context) -> None:
+    """For tools that send the label headers from environment variables (Codex): no current labels, no credential.
+
+    The tool runs this command in the folder it was started in, with the variables it sends.
+    """
+    require_attribution_environment(os.environ)
+    directory = _directory(context.args)
+    checkout = find_checkout(directory)
+    attribution = context.resolve(directory, checkout, launch_labels(os.environ), "ignore")
+    if attribution.missing:
+        raise missing_error(attribution, directory, checkout)
+    require_current_attribution(context.integration(), attribution, directory, os.environ)
+
+
 def token(context: Context) -> None:
     if context.args.require_attribution_env:
-        # For tools that send the label headers from environment variables (Codex): no labels, no credential.
-        require_attribution_environment(os.environ)
+        _require_attribution(context)
     if context.args.require_claude_gateway:
         CLAUDE.require_gateway(context.integration(labels=False), _directory(context.args), os.environ)
     if not context.args.json:
@@ -365,9 +378,9 @@ def shell_init(context: Context) -> None:
             raise CredentialError("--terminal is for PowerShell; other shells load the hook from their profile.")
         _print_pwsh_terminal([*integration.cli_command("shell-init", "pwsh"), *profile])
         return
-    argv = [*integration.cli_command("repo", "show", "--env", context.args.shell), *profile]
+    argv = [*integration.cli_command("repo", "show", "--launch", "--env", context.args.shell), *profile]
     print(hook(context.args.shell, argv, (ATTRIBUTION_VARIABLE,)))
-    print(without_daemon(context.args.shell))
+    print(fresh_start(context.args.shell))
 
 
 def _print_pwsh_terminal(argv: list[str]) -> None:
@@ -684,8 +697,8 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--json", action="store_true", help="Print the token with its expiry and nonsecret context.")
     command.add_argument(
         "--require-attribution-env", action="store_true",
-        help=f"Refuse unless {ATTRIBUTION_VARIABLE} is set, i.e. the session's labels were resolved "
-        "(for tools reading the label headers from the environment).",
+        help=f"Refuse unless {ATTRIBUTION_VARIABLE} is set and the session's label headers are the current ones of the "
+        "directory (for tools reading the label headers from the environment).",
     )
     command.add_argument(
         REQUIRE_GATEWAY, action="store_true",

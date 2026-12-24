@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,10 +18,10 @@ from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.integrations.codex import Codex, config_path as codex_config
 from virtual_key_mapper.integrations.common import ATTRIBUTION_VARIABLE, header_variable
 from virtual_key_mapper.integrations.opencode import OpenCode, PLACEHOLDER_KEY, config_path as opencode_config
-from virtual_key_mapper.labels import LabelDefinition, OutputOverride
+from virtual_key_mapper.labels import LAUNCH_VARIABLE, MISSING_PHRASE, LabelDefinition, OutputOverride, launch_marker
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.registry import gateway_for
-from virtual_key_mapper.shells import SHELLS, assignments, hook, without_daemon
+from virtual_key_mapper.shells import SHELLS, assignments, fresh_start, hook
 from isolation import isolate_tool_configuration
 from live import unavailable
 
@@ -240,9 +241,65 @@ class CliTests(ToolTestCase):
         self.assertEqual((result, stdout), (1, ""))
         self.assertIn("shell-init", stderr)
         auth.return_value.credential.assert_not_called()
-        # Omitted headers (an optional label without a value, an output switched off) do not refuse.
-        result, stdout, _, _ = self.call("token", "--require-attribution-env", environ={ATTRIBUTION_VARIABLE: "1"})
-        self.assertEqual((result, stdout), (0, "token-secret\n"))
+
+    def session(self, folder, *args):
+        """The variables the shell hook sets in ``folder``."""
+        _, stdout, _, _ = self.call("repo", "show", "--launch", "--env", "bash", "--directory", str(folder), *args)
+        return dict(
+            shlex.split(line.removeprefix("export "))[0].split("=", 1)
+            for line in stdout.splitlines() if line.startswith("export ")
+        )
+
+    def tool_token(self, folder, environ):
+        """The tool's token command: it runs in the folder the tool was started in, with the tool's variables."""
+        for name in (TAG, METADATA, ATTRIBUTION_VARIABLE):
+            os.environ.pop(name, None)
+        with contextlib.chdir(folder):
+            result, stdout, stderr, auth = self.call("token", "--require-attribution-env", environ=environ)
+        if result == 0:
+            self.assertEqual(stdout, "token-secret\n")
+        else:
+            self.assertEqual(stdout, "")
+            auth.return_value.credential.assert_not_called()
+        return result, stderr
+
+    def test_token_for_environment_driven_tools_refuses_labels_that_are_not_the_folders(self):
+        other = self.root / "other"
+        other.mkdir()
+        (self.folder / ".vkm").write_text('[labels]\ncustomer = "acme"\n', encoding="utf-8")
+        (other / ".vkm").write_text('[labels]\ncustomer = "other"\n', encoding="utf-8")
+        environ = self.session(self.folder)
+        # An omitted optional label (project) does not refuse, and a folder below has the same labels.
+        self.assertEqual(self.tool_token(self.folder, environ), (0, ""))
+        below = self.folder / "src"
+        below.mkdir()
+        self.assertEqual(self.tool_token(below, environ), (0, ""))
+        # A script that changed the folder still has the variables of the shell's folder.
+        result, stderr = self.tool_token(other, environ)
+        self.assertEqual(result, 1)
+        self.assertIn(str(other), stderr)
+        self.assertIn("vkm run", stderr)
+        # The labels changed after the tool started; a tool started now gets a credential again.
+        for labels in ('customer = "new"\n', 'customer = "acme"\nproject = "web"\n'):
+            with self.subTest(labels=labels):
+                (self.folder / ".vkm").write_text("[labels]\n" + labels, encoding="utf-8")
+                result, stderr = self.tool_token(self.folder, environ)
+                self.assertEqual(result, 1)
+                self.assertIn("not the current ones", stderr)
+                self.assertEqual(self.tool_token(self.folder, self.session(self.folder)), (0, ""))
+        (self.folder / ".vkm").unlink()
+        result, stderr = self.tool_token(self.folder, environ)
+        self.assertEqual(result, 1)
+        self.assertIn(MISSING_PHRASE + " customer", stderr)
+
+    def test_token_for_environment_driven_tools_accepts_the_labels_of_a_launch(self):
+        # 'run codex --label' and a shell started inside such a launch: the launch's labels, whatever the folder has.
+        (self.folder / ".vkm").write_text('[labels]\ncustomer = "acme"\n', encoding="utf-8")
+        with patch.dict(os.environ, {LAUNCH_VARIABLE: launch_marker({"customer": "cli"})}):
+            environ = self.session(self.folder)
+            self.assertEqual(environ[TAG], "customer:cli")
+            self.assertEqual(self.tool_token(self.folder, environ), (0, ""))
+        self.assertEqual(self.tool_token(self.folder, environ)[0], 1)
 
     def test_repo_show_env_sets_or_unsets_the_header_variables(self):
         unset = [f"unset {TAG}", f"unset {METADATA}", f"unset {ATTRIBUTION_VARIABLE}"]
@@ -343,7 +400,9 @@ class ShellTests(unittest.TestCase):
                 path = Path(directory) / "script.ps1"
                 path.write_text(script, encoding="utf-8-sig")
                 command = [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
-            return subprocess.run(command, capture_output=True, text=True, env=environment, timeout=60, check=False).stdout
+            return subprocess.run(
+                command, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=environment, timeout=60, check=False,
+            ).stdout
 
     def test_assignments_survive_quotes_and_unset_stale_values(self):
         printers = {
@@ -382,18 +441,50 @@ class ShellTests(unittest.TestCase):
                     output = self.run_shell(name, hook(name, argv) + "\n" + cd + "\n" + printer_line)
                     self.assertEqual(Path(output.strip()).resolve(), folder)
 
-    def test_codex_starts_without_the_shared_daemon(self):
+    def test_codex_starts_with_the_folders_current_labels_and_without_the_shared_daemon(self):
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            # A stand-in codex that prints its arguments: a script for POSIX shells, a .cmd for PowerShell on Windows.
-            (folder / "codex").write_text('#!/bin/sh\nprintf "%s " "$@"\n', encoding="utf-8")
+            folder = Path(directory).resolve()
+            one, two = folder / "one", folder / "two"
+            for path in (one, two):
+                path.mkdir()
+            # Stands for 'vkm repo show --env': the folder's label file as a variable. It also reads standard input.
+            labels = folder / "labels.py"
+            labels.write_text(
+                "import sys\nfrom pathlib import Path\nshell, folder = sys.argv[1], sys.argv[sys.argv.index('--directory') + 1]\n"
+                "sys.path.insert(0, " + json.dumps(str(Path(__file__).resolve().parents[1] / "src")) + ")\n"
+                "from virtual_key_mapper.shells import assignments\n"
+                "if shell != 'pwsh':\n    sys.stdin.read()\n"
+                "print(assignments(shell, {'VKM_TEST_A': (Path(folder) / 'label').read_text(encoding='utf-8').strip()}))\n",
+                encoding="utf-8",
+            )
+            # A stand-in codex that prints the label and its arguments: a script for POSIX shells, a .cmd for PowerShell on Windows.
+            (folder / "codex").write_text('#!/bin/sh\nprintf "%s " "$VKM_TEST_A" "$@"\ncat\n', encoding="utf-8")
             (folder / "codex").chmod(0o755)
-            (folder / "codex.cmd").write_text("@echo %*\r\n", encoding="utf-8")
+            (folder / "codex.cmd").write_text("@echo %VKM_TEST_A% %*\r\n", encoding="utf-8")
             path = {"PATH": str(folder) + os.pathsep + os.environ.get("PATH", "")}
             for name in ("bash", "zsh", "fish", "pwsh"):
                 with self.subTest(shell=name):
-                    output = self.run_shell(name, without_daemon(name) + "\ncodex exec hi", path)
-                    self.assertEqual(output.split(), ["--no-daemon", "exec", "hi"])
+                    (one / "label").write_text("first", encoding="utf-8")
+                    (two / "label").write_text("second", encoding="utf-8")
+                    argv = [sys.executable, str(labels), name]
+                    if name == "bash" and os.name == "nt":
+                        argv = [Path(arg).as_posix() if index < 2 else arg for index, arg in enumerate(argv)]
+                    codex = "codex exec hi" if name == "pwsh" else "echo piped | codex exec hi"
+                    script = "\n".join([
+                        f"cd '{one.as_posix()}'",
+                        hook(name, argv), fresh_start(name),
+                        {"bash": "__vkm_hook", "pwsh": "prompt | Out-Null"}.get(name, ""),
+                        codex,
+                        # The labels change in the same folder, then the folder changes without a prompt (a script).
+                        "Set-Content label changed" if name == "pwsh" else "echo changed > label",
+                        codex,
+                        f"cd '{two.as_posix()}'",
+                        codex,
+                    ])
+                    piped = [] if name == "pwsh" else ["piped"]
+                    self.assertEqual(self.run_shell(name, script, path).split(), [
+                        word for label in ("first", "changed", "second") for word in (label, "--no-daemon", "exec", "hi", *piped)
+                    ])
 
     def test_hooks_unset_the_attribution_variable_when_the_command_fails(self):
         with tempfile.TemporaryDirectory() as directory:

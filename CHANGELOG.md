@@ -25,6 +25,11 @@ the date.
   settings name another address or provider, vkm gives Claude Code no key there and blocks the
   prompt with a message that names the file. `vkm run claude` uses your gateway in such a repository.
   Run `vkm setup claude` again to get this too.
+- Codex no longer keeps old labels: with the shell hook, each start of `codex` uses the folder's
+  current labels, also right after `vkm repo bind` or a changed `.vkm` file. When the labels are not
+  those of the folder Codex starts in, for example in a script that changes the folder, Codex gets no
+  key instead of booking to the wrong customer; use `vkm run codex` in scripts. Open a new terminal
+  after the update. A Codex that is already running keeps its labels until you start it again.
 - New agent skill `vkm-setup`: a coding agent can now set up vkm for you. It checks the
   installation, adds your gateway profile, has you sign in, connects Claude Code, Codex, OpenCode
   or other tools through the local proxy, and assigns a repository's labels. Install it as the
