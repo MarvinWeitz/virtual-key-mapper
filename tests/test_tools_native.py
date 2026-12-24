@@ -158,8 +158,9 @@ class NativeToolCase(unittest.TestCase):
         # Like a shell: PWD matches the working directory. OpenCode takes its directory from $PWD,
         # so the test runner's own PWD would otherwise leak in.
         env = {**self.environment, **(environment or {}), "PWD": str(directory)}
+        # Empty input through a pipe: Codex waits on open input, and OpenCode on Windows runs out of memory reading NUL.
         result = subprocess.run(
-            argv, cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            argv, cwd=directory, env=env, input="", capture_output=True, text=True,
             timeout=300, check=False,
         )
         return result.stdout + result.stderr
