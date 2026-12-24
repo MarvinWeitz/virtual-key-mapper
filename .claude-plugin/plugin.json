@@ -1,6 +1,6 @@
 {
   "name": "virtual-key-mapper",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Sets up vkm: signs in to your company LLM gateway, connects Claude Code, Codex, OpenCode and other tools, and assigns the labels of your repositories.",
   "author": {
     "name": "cbs Corporate Business Solutions Unternehmensberatung GmbH",
