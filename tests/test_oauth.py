@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
 from virtual_key_mapper.errors import CredentialError
-from virtual_key_mapper.auth.litellm_oauth import Discovery, LiteLLMClient, LoopbackCallback, Session
+from virtual_key_mapper.auth.litellm_oauth import Discovery, LiteLLMClient, LoopbackCallback, Session, UnusableRenewal
 from virtual_key_mapper.profiles import Profile
 from virtual_key_mapper.transport import GatewayError, JsonTransport
 
@@ -112,6 +112,7 @@ class OAuthFixture:
         # Issued by /token for both grants; tests may set long values (e.g. to exceed a vault entry).
         self.access_token = "fixture-access"
         self.refresh_token = "fixture-refresh"
+        self.expires_in = 3600
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -174,7 +175,7 @@ class OAuthFixture:
                         "token_type": "Bearer",
                         "access_token": fixture.access_token,
                         "refresh_token": fixture.refresh_token,
-                        "expires_in": 3600,
+                        "expires_in": fixture.expires_in,
                         "user_id": fixture.user,
                         "team_id": fixture.team,
                     })
@@ -253,6 +254,18 @@ class OAuthIntegrationTests(unittest.TestCase):
         with self.assertRaises(GatewayError) as result:
             self.client.refresh(replace(session, token_endpoint="http://127.0.0.1:9/token"))
         self.assertTrue(result.exception.retryable)
+
+    def test_unusable_renewal_hands_over_the_new_refresh_token(self):
+        session = self.login()
+        self.fixture.refresh_token, self.fixture.expires_in = "rotated-secret", None
+        with self.assertRaises(UnusableRenewal) as result:
+            self.client.refresh(session)
+        self.assertEqual(result.exception.refresh_token, "rotated-secret")
+        self.assertNotIn("rotated-secret", str(result.exception))
+        self.fixture.refresh_token = None
+        with self.assertRaises(CredentialError) as result:
+            self.client.refresh(session)
+        self.assertNotIsInstance(result.exception, UnusableRenewal)
 
     def test_refresh_cannot_switch_employee(self):
         session = self.login()
@@ -355,7 +368,19 @@ class CallbackTests(unittest.TestCase):
         with self.assertRaises(CredentialError) as result:
             callback.wait(2)
         thread.join(timeout=5)
-        self.assertIn("denied", str(result.exception))
+        self.assertEqual(str(result.exception), "Authorization was denied in the browser (access_denied).")
+
+    def test_browser_denial_names_the_reason_from_the_gateway(self):
+        for error, description, expected in (
+            ("server_error", "SSO is\x1b[31m not set up", " (server_error: SSO is[31m not set up)."),
+            ("invalid_scope", "", " (invalid_scope)."),
+            ("made up\x1b[31m", "do this", "."),
+        ):
+            callback, thread, _ = self.callback({"state": "expected-state", "error": error, "error_description": description})
+            with self.subTest(error=error), self.assertRaises(CredentialError) as result:
+                callback.wait(2)
+            thread.join(timeout=5)
+            self.assertEqual(str(result.exception), "Authorization was denied in the browser" + expected)
 
     def test_partial_http_request_does_not_extend_login_timeout(self):
         callback = LoopbackCallback("state", Mock())

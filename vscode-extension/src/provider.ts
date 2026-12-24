@@ -2,18 +2,16 @@
 import * as vscode from "vscode";
 import { choose, LabelCache, type Choice } from "./labels";
 import * as cli from "./cli";
-import { TokenCache } from "./credentials";
+import type { AccessCache } from "./credentials";
 import { GatewayError, listModels, streamChat } from "./gateway";
 import { estimateTokens, toOpenAIMessages, toOpenAITools } from "./protocol";
 
 export const VENDOR = "vkm";
-const CHAT_API = "openai-chat";
+export const CHAT_API = "openai-chat";
 const FORWARDED_OPTIONS = ["temperature", "top_p", "max_tokens", "max_completion_tokens", "stop", "seed"];
 
 export interface Services {
-  run: cli.Runner;
-  profileName: string;
-  tokens: TokenCache;
+  access: AccessCache;
   labels: LabelCache;
   /** The folder a request uses when the editor gives no hint; set by the status bar command. */
   chosenFolder(): string | undefined;
@@ -24,33 +22,27 @@ export interface Services {
 export class Provider implements vscode.LanguageModelChatProvider {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeLanguageModelChatInformation = this.changed.event;
-  private endpoint: Promise<string> | undefined;
+  /** The profile whose models VS Code last listed. */
+  private listed: string | undefined;
 
   constructor(private services: Services) {}
 
-  /** New settings: forget the endpoint and ask VS Code to list the models again. */
+  /** New settings: ask VS Code to list the models again. */
   reset(services: Services): void {
     this.services = services;
-    this.endpoint = undefined;
     this.changed.fire();
-  }
-
-  private chatEndpoint(): Promise<string> {
-    this.endpoint ??= cli.profile(this.services.run, this.services.profileName).then((profile) => {
-      const url = profile.endpoints?.[CHAT_API];
-      if (typeof url !== "string") throw new Error("This profile's gateway offers no OpenAI chat endpoint.");
-      return url.replace(/\/+$/, "");
-    });
-    this.endpoint.catch(() => (this.endpoint = undefined));
-    return this.endpoint;
   }
 
   async provideLanguageModelChatInformation(
     options: vscode.PrepareLanguageModelChatModelOptions, token: vscode.CancellationToken,
   ): Promise<vscode.LanguageModelChatInformation[]> {
     try {
-      const endpoint = await this.chatEndpoint();
-      const models = await this.withToken((credential) => listModels(endpoint, credential, abortSignal(token)));
+      const models = await this.renewing(async () => {
+        const access = await this.services.access.get();
+        const ids = await listModels(access.endpoint, access.access_token, abortSignal(token));
+        this.listed = access.profile;
+        return ids;
+      });
       const settings = vscode.workspace.getConfiguration("vkm");
       return models.map((id) => ({
         id, name: id, family: id, version: "1", detail: "vkm",
@@ -71,19 +63,23 @@ export class Provider implements vscode.LanguageModelChatProvider {
     token: vscode.CancellationToken,
   ): Promise<void> {
     try {
-      const labels = await this.labels();
-      const endpoint = await this.chatEndpoint();
       const forwarded = Object.fromEntries(
         Object.entries(options.modelOptions ?? {}).filter(([name]) => FORWARDED_OPTIONS.includes(name)),
       );
-      const request = { ...forwarded, model: model.id, messages: toOpenAIMessages(messages), ...toOpenAITools(options.tools, options.toolMode) };
+      const request = {
+        ...forwarded, model: model.id, messages: toOpenAIMessages(messages, model.capabilities?.imageInput === true),
+        ...toOpenAITools(options.tools, options.toolMode),
+      };
       let reported = false;
-      await this.withToken((credential) => streamChat(endpoint, credential, labels.headers, request, (event) => {
-        reported = true;
-        progress.report(event.kind === "text"
-          ? new vscode.LanguageModelTextPart(event.text)
-          : new vscode.LanguageModelToolCallPart(event.callId, event.name, event.input));
-      }, abortSignal(token)), () => !reported);
+      await this.renewing(async () => {
+        const { labels, access } = await this.prepare();
+        await streamChat(access.endpoint, access.access_token, labels.headers, request, (event) => {
+          reported = true;
+          progress.report(event.kind === "text"
+            ? new vscode.LanguageModelTextPart(event.text)
+            : new vscode.LanguageModelToolCallPart(event.callId, event.name, event.input));
+        }, abortSignal(token));
+      }, () => !reported);
     } catch (error) {
       if (token.isCancellationRequested) return;
       this.services.onError(error);
@@ -95,6 +91,27 @@ export class Provider implements vscode.LanguageModelChatProvider {
     _model: vscode.LanguageModelChatInformation, text: string | vscode.LanguageModelChatRequestMessage,
   ): Promise<number> {
     return estimateTokens(text);
+  }
+
+  /**
+   * The labels, then the token and endpoint, all of one profile. They are cached for different times, so after
+   * `vkm profile use` they can belong to different profiles: then both are asked for again.
+   */
+  private async prepare(): Promise<{ labels: cli.CliLabels; access: cli.CliAccess }> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const labels = await this.labels();
+      const access = await this.services.access.get();
+      if (labels.profile === undefined || labels.profile === access.profile) {
+        if (this.listed !== undefined && this.listed !== access.profile) {
+          this.listed = undefined; // Another profile's models: list them again, once.
+          this.changed.fire();
+        }
+        return { labels, access };
+      }
+      this.services.labels.clear();
+      this.services.access.invalidate();
+    }
+    throw new Error("The selected vkm profile is changing; send the request again. Nothing was sent.");
   }
 
   /** The labels of the folder this request belongs to; fails while required ones are missing or the choice is ambiguous. */
@@ -117,14 +134,14 @@ export class Provider implements vscode.LanguageModelChatProvider {
     throw new Error("The workspace folders have different labels; choose one in the status bar. Nothing was sent.");
   }
 
-  /** Call the gateway; after a 401, get a fresh credential and retry once if nothing was streamed yet. */
-  private async withToken<T>(call: (credential: string) => Promise<T>, canRetry: () => boolean = () => true): Promise<T> {
+  /** Call the gateway; after a 401, retry once with a fresh credential if nothing was streamed yet. */
+  private async renewing<T>(call: () => Promise<T>, canRetry: () => boolean = () => true): Promise<T> {
     try {
-      return await call(await this.services.tokens.get());
+      return await call();
     } catch (error) {
       if (!(error instanceof GatewayError) || error.status !== 401 || !canRetry()) throw error;
-      this.services.tokens.invalidate();
-      return call(await this.services.tokens.get());
+      this.services.access.invalidate();
+      return call();
     }
   }
 }

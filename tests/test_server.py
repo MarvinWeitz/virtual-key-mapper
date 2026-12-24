@@ -3,6 +3,7 @@ import io
 import json
 from dataclasses import replace
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -15,10 +16,11 @@ from unittest.mock import MagicMock, patch
 from isolation import isolate_tool_configuration
 from virtual_key_mapper import __version__, cli
 from virtual_key_mapper.adapters import Credential
+from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.labels import Choice, LabelDefinition, OutputOverride
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.repositories import Checkout
-from virtual_key_mapper.server import STATE_FILE, Api, Server, remove_state, write_state
+from virtual_key_mapper.server import CODE_SECONDS, STATE_FILE, Api, Server, remove_state, serve, write_state
 from virtual_key_mapper.service import Service
 
 LABELS = (LabelDefinition("customer", required=True), LabelDefinition("project", values=(Choice("shop", "Web shop"),)))
@@ -161,10 +163,12 @@ class ServerTests(unittest.TestCase):
 
     def test_profiles_can_be_changed_and_removed(self):
         self.store.update("consulting", lambda profile: replace(profile, outputs={"tags": OutputOverride(("${customer}",))}))
-        code, body = self.post("/api/profiles/update", {
-            "name": "consulting", "rules": "https://gateway.example/rules.json",
-            "definitions": {"labels": [{"key": "customer", "values": [{"id": "acme"}], "strict": True}]},
-        })
+        offline = CredentialError("Cannot fetch the label rules; check connectivity.")
+        with patch("virtual_key_mapper.rules.RulesLoader._fetch", side_effect=offline):
+            code, body = self.post("/api/profiles/update", {
+                "name": "consulting", "rules": "https://gateway.example/rules.json",
+                "definitions": {"labels": [{"key": "customer", "values": [{"id": "acme"}], "strict": True}]},
+            })
         self.assertEqual(code, 200, body)
         profile = self.store.get("consulting")
         self.assertEqual((profile.rules, [item.key for item in profile.labels]), ("https://gateway.example/rules.json", ["customer"]))
@@ -245,6 +249,15 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, status)
         self.auth.logout.assert_not_called()
 
+    def test_a_refused_request_gets_its_answer_although_its_body_is_not_read(self):
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as connection:
+            size = 20 * 1024 * 1024
+            connection.sendall(
+                f"POST /api/logout HTTP/1.1\r\nHost: 127.0.0.1:{self.server.port}\r\nContent-Length: {size}\r\n\r\n".encode()
+            )
+            connection.sendall(b" " * size)
+            self.assertIn(b" 401 ", connection.recv(65536).splitlines()[0])
+
     def test_the_page_is_served_without_the_token_but_only_to_its_own_host(self):
         for path, kind in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css")):
             with self.subTest(path=path), DIRECT.open(self.server.url + path, timeout=10) as response:
@@ -270,6 +283,47 @@ class ServerTests(unittest.TestCase):
             {"name": "shop", "path": str(self.work / "shop"), "git": True},
         ])
         self.assertTrue(self.get(f"/api/folders?directory={quote(str(self.work / 'shop'))}")[1]["result"]["git"])
+
+    def test_a_code_gives_the_page_the_token_once_and_for_a_short_time(self):
+        code = self.server.new_code()
+        self.assertEqual(self.get("/api/session", method="POST", body={"code": "wrong"}, token=None)[0], 403)
+        self.assertEqual(self.get("/api/session", method="POST", body={"code": code}, Origin="https://attacker.example")[0], 403)
+        self.assertEqual(self.get("/api/session", method="POST", body={"code": code}, token=None)[1]["result"], {"token": TOKEN})
+        status, body = self.get("/api/session", method="POST", body={"code": code}, token=None)
+        self.assertEqual(status, 403)
+        self.assertIn("already used", body["error"])
+        with patch("virtual_key_mapper.server.time.monotonic", return_value=0.0):
+            code = self.server.new_code()
+        with patch("virtual_key_mapper.server.time.monotonic", return_value=CODE_SECONDS + 1.0):
+            self.assertFalse(self.server.redeem(code))
+
+    def test_the_browser_gets_a_code_and_never_the_token(self):
+        for opened in (True, False):
+            notes = []
+            with self.subTest(opened=opened), patch("virtual_key_mapper.server.webbrowser.open", return_value=opened) as browser, \
+                    patch.object(Server, "serve_forever", side_effect=KeyboardInterrupt), \
+                    patch("virtual_key_mapper.server.signal.signal"), \
+                    patch("virtual_key_mapper.server.secrets.token_urlsafe", side_effect=["the-token", "the-code"]):
+                serve(self.store, self.work, 0, notes.append, browser=True)
+                self.assertTrue(browser.call_args.args[0].endswith("/#code=the-code"))
+                self.assertEqual(any("#token=the-token" in note for note in notes), not opened)
+
+    def test_the_port_belongs_to_one_server(self):
+        with self.assertRaises(OSError):
+            Server(self.server.api, TOKEN, self.server.port)
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with self.assertRaises(OSError):
+                other.bind(("127.0.0.1", self.server.port))
+                other.listen()
+
+    def test_an_unexpected_error_names_its_place_but_not_its_text(self):
+        self.auth.status.side_effect = ValueError("Bearer secret")
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(self.get("/api/status")[0], 500)
+        self.assertIn("GET /api/status failed unexpectedly: ValueError", output.getvalue())
+        self.assertIn("service.py", output.getvalue())
+        self.assertNotIn("Bearer secret", output.getvalue())
 
     def test_the_state_file_names_url_and_token_and_is_removed_only_by_its_server(self):
         path = write_state(self.store, self.server)

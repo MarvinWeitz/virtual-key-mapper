@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
 from .labels import Attribution, Choice, LabelConfig, Output
 from .profiles import Profile
@@ -70,6 +70,8 @@ class IntegrationContext:
 
     ``cli`` is the argv prefix that runs this CLI with the same configuration folder; tools that renew
     credentials themselves call ``cli + ("token", "--profile", NAME)`` instead of receiving ``token``.
+    It ignores the ``PYTHON*`` variables and the working directory (``-E -P``), but not packages installed
+    with ``pip install --user``, as ``-I`` would.
     ``home`` holds the integration's own nonsecret state (what setup changed, for a clean removal).
     ``labels`` is the effective label configuration; by default the profile's own labels without central rules.
     """
@@ -78,7 +80,7 @@ class IntegrationContext:
     gateway: Gateway
     token: str = field(repr=False)
     home: Path | None = None
-    cli: tuple[str, ...] = (sys.executable, "-I", "-m", "virtual_key_mapper")
+    cli: tuple[str, ...] = (sys.executable, "-E", "-P", "-m", "virtual_key_mapper")
     labels: LabelConfig | None = None
 
     def __post_init__(self) -> None:
@@ -96,6 +98,13 @@ class IntegrationContext:
         return (*self.cli, *(("--home", str(self.home)) if self.home is not None else ()), *args)
 
 
+@dataclass(frozen=True)
+class RemovalContext:
+    """What ``Integration.remove`` may use: the configuration folder. The profile may no longer exist."""
+
+    home: Path
+
+
 class Integration(Protocol):
     """Configures and launches one tool; it only uses its context and the attribution.
 
@@ -105,8 +114,11 @@ class Integration(Protocol):
     def setup(self, context: IntegrationContext, model: str | None = None, replace: bool = False) -> list[str]:
         """Write the tool's user-level configuration; return messages for the user."""
 
-    def remove(self, context: IntegrationContext) -> list[str]:
-        """Undo ``setup``, keeping unrelated configuration."""
+    def remove(self, context: "RemovalContext | IntegrationContext") -> list[str]:
+        """Undo ``setup``, keeping unrelated configuration; only ``context.home`` may be used."""
+
+    def directory(self, args: Sequence[str], start: Path) -> Path:
+        """The folder a launch with these arguments works in, whose labels apply; ``start`` unless they name another."""
 
     def command(
         self, context: IntegrationContext, attribution: Attribution | None, args: list[str], model: str | None,

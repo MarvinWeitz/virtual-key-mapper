@@ -1,9 +1,13 @@
+import contextlib
 import http.client
+import io
 import json
 import os
+import socket
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,6 +17,7 @@ from virtual_key_mapper.adapters import Credential
 from virtual_key_mapper.labels import LabelDefinition
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.proxy import KEY_FILE, Proxy, proxy_key, request_labels
+from virtual_key_mapper.resolve import load_config
 from virtual_key_mapper.server import Api, Server
 from virtual_key_mapper.service import Service
 
@@ -22,7 +27,10 @@ TAGS = "x-litellm-tags"
 
 
 class Gateway(BaseHTTPRequestHandler):
-    """A fake gateway: records each request and streams three events, or answers 429 at .../limited."""
+    """A fake gateway: records each request and streams three events, or answers 429 at .../limited.
+
+    At .../broken and .../short the answer breaks off: in chunks without the last one, or before its length.
+    """
 
     protocol_version = "HTTP/1.1"
 
@@ -32,6 +40,15 @@ class Gateway(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.requests.append((self.command, self.path, dict(self.headers), body))
+        self.server.repeated.append(self.headers.get_all("anthropic-beta"))
+        if self.path.endswith(("/broken", "/short")):
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            chunked = self.path.endswith("/broken")
+            self.send_header(*(("Transfer-Encoding", "chunked") if chunked else ("Content-Length", "500")))
+            self.end_headers()
+            self.wfile.write(b"5\r\nhello\r\n" if chunked else b"hello")
+            return
         if self.path.endswith("/limited"):
             payload = b'{"error": {"message": "slow down"}}'
             self.send_response(429)
@@ -50,7 +67,7 @@ class Gateway(BaseHTTPRequestHandler):
             self.wfile.flush()
         self.wfile.write(b"0\r\n\r\n")
 
-    do_GET = do_POST
+    do_GET = do_DELETE = do_POST
 
 
 class ProxyTests(unittest.TestCase):
@@ -60,7 +77,7 @@ class ProxyTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
         self.gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
-        self.gateway.requests = []
+        self.gateway.requests, self.gateway.repeated = [], []
         threading.Thread(target=self.gateway.serve_forever, daemon=True).start()
         self.addCleanup(self.gateway.server_close)
         self.addCleanup(self.gateway.shutdown)
@@ -86,13 +103,37 @@ class ProxyTests(unittest.TestCase):
         self.auth.status.return_value = {"state": "ready"}
 
         def services(store, profile, notify):
-            return Service(store, profile, notify=notify, keyring=None, auth_factory=lambda *_: self.auth)
+            return Service(store, profile, notify=notify, keyring=None, auth_factory=self.auth_for)
 
         self.proxy = Proxy(self.store, self.work, KEY, services=services)
         self.server = Server(Api(self.store, self.work, services), "api-token", 0, self.proxy)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+
+    def auth_for(self, profile, *_):
+        return self.auth
+
+    def add_second_gateway(self):
+        """A second profile on its own gateway, with its own key."""
+        gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+        gateway.requests, gateway.repeated = [], []
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        self.store.add(Profile(
+            "second", f"http://127.0.0.1:{gateway.server_address[1]}", {"team_id": "t"}, allow_http=True, labels=LABELS,
+        ))
+        auth = MagicMock()
+        auth.credential.return_value = Credential("second-secret", None, "dev@example.com")
+        self.auth_for = lambda profile, *_: auth if profile.name == "second" else self.auth
+        return gateway
+
+    def raw(self, request):
+        """Send a request line as it is, and return the whole answer."""
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as connection:
+            connection.sendall(request.encode())
+            return b"".join(iter(lambda: connection.recv(65536), b""))
 
     def send(self, path, *, method="POST", body=b'{"model": "m"}', key=KEY, **headers):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)
@@ -157,10 +198,105 @@ class ProxyTests(unittest.TestCase):
 
     def test_gateway_errors_are_passed_on_and_the_credential_is_reused(self):
         self.proxy.profile = None
-        status, _, body = self.send("/openai-chat/limited")
+        status, _, body = self.send("/openai-chat/embeddings/limited")
         self.assertEqual((status, json.loads(body)), (429, {"error": {"message": "slow down"}}))
         self.send("/openai-chat/chat/completions")
         self.assertEqual(self.auth.credential.call_count, 1)
+
+    def test_a_key_is_never_reused_for_another_profile(self):
+        second = self.add_second_gateway()
+        for name in ("consulting", "second", "consulting"):
+            self.store.select(name)
+            self.assertEqual(self.send("/openai-chat/chat/completions")[0], 200)
+        self.assertEqual([sent["authorization"] for sent in self.sent(self.gateway)], ["Bearer gateway-secret"] * 2)
+        self.assertEqual([sent["authorization"] for sent in self.sent(second)], ["Bearer second-secret"])
+
+    @staticmethod
+    def sent(gateway):
+        return [{name.lower(): value for name, value in headers.items()} for _, _, headers, _ in gateway.requests]
+
+    def test_only_model_requests_are_forwarded(self):
+        for method, path, status in (
+            ("POST", "/anthropic-messages/key/generate", 404),
+            ("POST", "/anthropic-messages/v1/messages/../../key/generate", 404),
+            ("POST", "/openai-chat/../../key/generate", 404),
+            ("POST", "/openai-chat/chat/completions/%2e%2e/%2E%2E/key/generate", 404),
+            ("POST", "/openai-chat/responses/..%2f..%2fkey/generate", 404),
+            ("POST", "/openai-chat/responses/%252e%252e/%25252e%25252e/key", 404),
+            ("POST", "/openai-chat/responses/..%5c..%5ckey", 404),
+            ("POST", "/openai-chat/responses//key", 404),
+            ("POST", "/openai-chat/responsesx", 404),
+            ("GET", "/openai-chat/model/info", 404),
+            ("GET", "/openai-chat", 404),
+            ("POST", "/openai-chat/models", 405),
+            ("DELETE", "/openai-chat/models/m", 405),
+            ("PUT", "/openai-chat/responses/r", 405),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.send(path, method=method)[0], status)
+        self.assertEqual(self.gateway.requests, [])
+        for method, path in (
+            ("GET", "/openai-chat/models"), ("GET", "/openai-chat/models/openai%2Fgpt"), ("GET", "/anthropic-messages/v1/models"),
+            ("POST", "/anthropic-messages/v1/messages/count_tokens"), ("POST", "/openai-chat/embeddings"),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.send(path, method=method)[0], 200)
+
+    def test_a_stored_response_can_be_deleted(self):
+        self.assertEqual(self.send("/openai-responses/responses/r1", method="DELETE")[0], 200)
+        self.assertEqual(self.gateway.requests[0][:2], ("DELETE", "/v1/responses/r1"))
+
+    def test_a_header_sent_twice_keeps_both_values(self):
+        answer = self.raw(
+            f"POST /anthropic-messages/v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{self.server.port}\r\nx-api-key: {KEY}\r\n"
+            "Content-Length: 0\r\nAnthropic-Beta: one\r\nanthropic-beta: two,three\r\n\r\n"
+        )
+        self.assertIn(b" 200 ", answer.splitlines()[0])
+        self.assertEqual(", ".join(self.gateway.repeated[0]), "one, two,three")
+
+    def test_a_request_line_with_a_full_address_works_for_this_server_only(self):
+        for address, status in (
+            (f"http://127.0.0.1:{self.server.port}", b"200"), ("http://attacker.example", b"403"), ("http://[", b"400"),
+        ):
+            with self.subTest(address=address):
+                answer = self.raw(
+                    f"POST {address}/openai-chat/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{self.server.port}\r\n"
+                    f"Authorization: Bearer {KEY}\r\nContent-Length: 0\r\n\r\n"
+                )
+                self.assertEqual(answer.split(b" ")[1], status)
+        self.assertEqual([path for _, path, _, _ in self.gateway.requests], ["/v1/chat/completions"])
+
+    def test_an_answer_that_breaks_off_does_not_look_complete(self):
+        for path in ("broken", "short"):
+            with self.subTest(path=path), contextlib.redirect_stderr(io.StringIO()) as output:
+                with self.assertRaises(http.client.IncompleteRead) as caught:
+                    self.send(f"/openai-chat/chat/completions/{path}")
+                self.assertEqual(caught.exception.partial, b"hello")
+                self.assertIn("broke off", output.getvalue())
+
+    def test_an_unexpected_error_names_its_place_but_not_its_text(self):
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            with patch.object(self.proxy, "prepare", side_effect=ValueError("Bearer gateway-secret")):
+                self.assertEqual(self.send("/openai-chat/chat/completions?label=x")[0], 500)
+        self.assertIn("POST /openai-chat/chat/completions failed unexpectedly: ValueError", output.getvalue())
+        self.assertIn("proxy.py", output.getvalue())
+        self.assertNotIn("gateway-secret", output.getvalue())
+
+    def test_the_rules_are_reused_for_a_short_time_but_labels_and_profiles_are_not(self):
+        with patch("virtual_key_mapper.service.load_config", wraps=load_config) as load:
+            now = [1000.0]
+            self.proxy.clock = lambda: now[0]
+            self.send("/openai-chat/chat/completions")
+            (self.work / ".vkm").write_text('[labels]\ncustomer = "globex"\n', encoding="utf-8")
+            self.send("/openai-chat/chat/completions")
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual([sent[TAGS] for sent in self.sent(self.gateway)], ["customer:acme", "customer:globex"])
+            self.store.update("consulting", lambda profile: replace(profile, labels=(LabelDefinition("customer"),)))
+            self.send("/openai-chat/chat/completions")
+            self.assertEqual(load.call_count, 2)
+            now[0] += 31
+            self.send("/openai-chat/chat/completions")
+            self.assertEqual(load.call_count, 3)
 
     def test_the_api_still_answers_next_to_the_proxy(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)

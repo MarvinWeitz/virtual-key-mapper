@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,16 +59,18 @@ def validate_profile_name(name: str) -> str:
 
 
 def validate_rules_location(value: str, allow_http: bool = False) -> str:
-    """Accept an HTTPS URL (HTTP only for opted-in loopback hosts) or an absolute local file path."""
+    """Accept an HTTPS URL (HTTP only for opted-in loopback hosts) or an absolute local file path, which may have spaces."""
     if (
-        not isinstance(value, str) or not value or len(value) > 2048
-        or any(char.isspace() or ord(char) < 32 for char in value)
+        not isinstance(value, str) or not value or len(value) > 2048 or value != value.strip()
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
     ):
         raise CredentialError("Label rules must be an HTTPS URL or an absolute file path.")
     if "://" not in value:
         if not Path(value).is_absolute():
             raise CredentialError("Label rules must be an HTTPS URL or an absolute file path.")
         return value
+    if any(char.isspace() for char in value):
+        raise CredentialError("Label rules URL must not contain spaces; write them as %20.")
     try:
         parsed = urlsplit(value)
         has_credentials = parsed.username is not None or parsed.password is not None
@@ -192,10 +195,11 @@ def atomic_write_json(path: Path, value: dict) -> None:
 
 def atomic_write_text(
     path: Path, value: str, *, newline: str | None = None, permissions: int | None = None,
-    follow_symlinks: bool = False,
+    follow_symlinks: bool = False, shared: bool = False,
 ) -> None:
     """Replace text atomically under the caller's lock; optionally preserve line endings and file permissions.
 
+    The file is readable only by the user, unless ``shared`` gives it the usual permissions of a new file.
     ``follow_symlinks`` replaces a symlink's target instead of the link (dotfile managers). Only for files
     the user owns, such as tool configuration; never for files inside a repository, which may link anywhere.
     """
@@ -203,8 +207,9 @@ def atomic_write_text(
         path = Path(os.path.realpath(path))
     filename = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False
+        with (
+            open(path.parent / f"{path.name}.{uuid.uuid4().hex}.tmp", "x", encoding="utf-8", newline=newline) if shared
+            else tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False)
         ) as output:
             filename = output.name
             output.write(value)
@@ -226,6 +231,10 @@ def atomic_write_text(
             os.unlink(filename)
 
 
+def _reason(error: OSError) -> str:
+    return f": {error.strerror}" if error.strerror else ""
+
+
 class ProfileStore:
     """Persist nonsecret profile settings atomically in the user's configuration directory."""
 
@@ -235,14 +244,22 @@ class ProfileStore:
 
     @contextmanager
     def locked(self, name: str = "profiles", *, timeout: float = 10) -> Iterator[None]:
+        lock = FileLock(str(self.home / f"{name}.lock"), timeout=timeout)
         try:
             self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with FileLock(str(self.home / f"{name}.lock"), timeout=timeout):
-                yield
+            lock.acquire()
         except Timeout:
             raise CredentialError("Another credential operation is busy; try again.") from None
-        except OSError:
-            raise CredentialError("Cannot access the credential configuration directory.") from None
+        except OSError as error:
+            raise CredentialError(f"Cannot use the configuration folder {self.home}{_reason(error)}.") from None
+        try:
+            yield
+        except OSError as error:
+            # The locked work failed, not the lock: name the file it was about.
+            what = f"Cannot access {error.filename}" if error.filename else "The operation failed"
+            raise CredentialError(f"{what}{_reason(error)}.") from None
+        finally:
+            lock.release()
 
     def _read(self) -> dict:
         if not self.path.exists():
@@ -265,9 +282,18 @@ class ProfileStore:
             )
         ):
             raise CredentialError("Unsupported or invalid profiles.json.")
-        for name, item in value["profiles"].items():
-            self._profile(name, item)
         return value
+
+    @classmethod
+    def _load(cls, name: str, item: object) -> Profile:
+        """One stored profile; an invalid one is an error of its own and leaves the others usable."""
+        try:
+            return cls._profile(name, item)
+        except CredentialError as error:
+            raise CredentialError(
+                f"Profile '{name}' in profiles.json is invalid: {error} "
+                f"Repair the file, or delete the profile with 'vkm profile remove {name}'."
+            ) from None
 
     @staticmethod
     def _profile(name: str, item: object) -> Profile:
@@ -307,7 +333,7 @@ class ProfileStore:
             data = self._read()
             if name not in data["profiles"]:
                 raise CredentialError("Unknown profile; use 'profile list'.")
-            before = self._profile(name, data["profiles"][name])
+            before = self._load(name, data["profiles"][name])
             profile = change(before)
             if profile.name != name or profile.account != before.account:
                 raise CredentialError("Updating a profile cannot change its gateway or sign-in; add a new profile.")
@@ -333,6 +359,7 @@ class ProfileStore:
             data = self._read()
             if name not in data["profiles"]:
                 raise CredentialError("Unknown profile; use 'profile list'.")
+            self._load(name, data["profiles"][name])
             data["active"] = name
             self._write(data)
 
@@ -342,11 +369,34 @@ class ProfileStore:
             name = name or data["active"]
             if name not in data["profiles"]:
                 raise CredentialError("Select a configured profile with --profile or 'profile use'.")
-            return self._profile(name, data["profiles"][name])
+            return self._load(name, data["profiles"][name])
+
+    def sign_in(self, name: str) -> Profile:
+        """A stored profile with only its gateway and sign-in, which invalid rules, labels or outputs leave usable."""
+        with self.locked():
+            item = self._read()["profiles"].get(name)
+            kept = {key: item[key] for key in ("gateway", "auth") if key in item} if isinstance(item, dict) else item
+            return self._load(name, kept)
 
     def list(self) -> tuple[str | None, list[Profile]]:
+        """The default's name and the valid profiles; ``invalid`` names the others."""
         with self.locked():
             data = self._read()
-            return data["active"], [
-                self._profile(name, item) for name, item in sorted(data["profiles"].items())
-            ]
+            profiles = []
+            for name, item in sorted(data["profiles"].items()):
+                try:
+                    profiles.append(self._load(name, item))
+                except CredentialError:
+                    pass
+            return data["active"], profiles
+
+    def invalid(self) -> dict[str, str]:
+        """The stored profiles that cannot be used, each with the message that says why."""
+        with self.locked():
+            problems = {}
+            for name, item in sorted(self._read()["profiles"].items()):
+                try:
+                    self._load(name, item)
+                except CredentialError as error:
+                    problems[name] = str(error)
+            return problems

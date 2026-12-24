@@ -1,7 +1,6 @@
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +10,7 @@ from urllib.parse import unquote, urlsplit
 from .errors import CredentialError
 from .labels import validate_key, validate_value
 from .profiles import ProfileStore, atomic_write_json, gateway_origin
+from .programs import find_program
 
 _SSH_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
 _AZURE_SSH_HOSTS = ("ssh.dev.azure.com", "vs-ssh.visualstudio.com")
@@ -89,11 +89,12 @@ def repository_identity(remote: str, resolve_ssh_host: Callable[[str], str | Non
 
 def ssh_hostname(alias: str) -> str | None:
     """Return the HostName that OpenSSH configuration assigns to an alias, without connecting."""
-    if not _SSH_HOST.fullmatch(alias) or shutil.which("ssh") is None:
+    ssh = find_program("ssh")
+    if ssh is None or not _SSH_HOST.fullmatch(alias):
         return None
     try:
         result = subprocess.run(
-            ["ssh", "-G", alias], capture_output=True, text=True, timeout=5, check=False,
+            [ssh, "-G", alias], capture_output=True, text=True, timeout=5, check=False,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return None
@@ -120,9 +121,12 @@ class Checkout:
 
 
 def _git(directory: Path | None, *args: str) -> subprocess.CompletedProcess[str] | None:
+    git = find_program("git")
+    if git is None:
+        return None
     try:
         result = subprocess.run(
-            ["git", *args], cwd=directory, capture_output=True, text=True, timeout=10, check=False,
+            [git, *args], cwd=directory, capture_output=True, text=True, timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return None
@@ -154,6 +158,16 @@ def find_checkout(
         except CredentialError:
             identities.append(None)
     return Checkout(Path(toplevel.stdout.strip()), *identities)
+
+
+def checkout_roots(directory: Path) -> tuple[Path, ...]:
+    """The root of the working tree containing ``directory`` and, in a linked worktree, the main checkout's root."""
+    result = _git(directory, "rev-parse", "--show-toplevel", "--git-common-dir")
+    lines = result.stdout.splitlines() if result is not None and result.returncode == 0 else []
+    if len(lines) != 2:
+        return ()
+    root, common = Path(lines[0]), (directory / lines[1]).resolve()
+    return (root, common.parent) if common.name == ".git" and common.parent != root.resolve() else (root,)
 
 
 class RepositoryStore:

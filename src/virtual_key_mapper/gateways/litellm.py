@@ -13,12 +13,14 @@ SPEND_METADATA_HEADER = "x-litellm-spend-logs-metadata"
 # Tags LiteLLM adds by itself (litellm_logging._get_user_agent_tags); extra_spend_tag_headers must stay
 # empty (docs/architecture.md, Gateway requirements), so other "Name: value" tags remain valid.
 _AUTOMATIC_TAG = re.compile(r"User-Agent: ", re.IGNORECASE)
+# Prefixes LiteLLM keeps for its own tags and silently removes from requests (constants.SYSTEM_TAG_PREFIXES, 1.115.0).
+_SYSTEM_TAGS = ("litellm:", "LITELLM_AI_TOOL:")
 # The tag LiteLLM's tag routing sends untagged requests to.
 _ROUTING_TAG = "default"
 
 
 def _reserved(tag: str) -> bool:
-    return bool(_AUTOMATIC_TAG.match(tag)) or tag == _ROUTING_TAG
+    return bool(_AUTOMATIC_TAG.match(tag)) or tag.startswith(_SYSTEM_TAGS) or tag == _ROUTING_TAG
 
 
 OUTPUTS = (

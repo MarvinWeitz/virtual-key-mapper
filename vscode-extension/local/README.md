@@ -4,6 +4,7 @@ Install this in your **local** VS Code (it always runs on your own computer, als
 container and SSH windows). It lets the Virtual Key Mapper extension in a remote window use the
 sign-in of your local `vkm` CLI:
 
+- you are asked once for each dev container, SSH host or WSL distribution before it gets a key;
 - the remote side only ever receives short-lived access tokens, on request;
 - the refresh grant stays in your local OS vault;
 - no background service, no network port: requests travel through VS Code itself;
@@ -18,6 +19,11 @@ e.g. `["C:\\path\\to\\venv\\Scripts\\python.exe", "-m", "virtual_key_mapper"]` (
 `vkm.localProfiles`, the local profiles remote windows may use (empty: only the
 default profile; the first entry is used when a window names none). Requests for any other
 profile are refused, whatever the container or workspace asks for.
+
+The question names the remote. "Allow" is remembered on this computer; "Cancel" counts until you
+reload the window. "Virtual Key Mapper: Choose remote windows that may use this sign-in" shows
+the allowed ones and lets you add this window or remove others. A window without an open folder
+is asked about each time, because VS Code does not say which remote it belongs to.
 
 "Virtual Key Mapper: Sign in on this computer" runs `vkm login` locally; remote
 windows offer it when the local sign-in is missing or expired.

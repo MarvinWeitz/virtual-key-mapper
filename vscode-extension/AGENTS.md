@@ -8,7 +8,7 @@ what is specific to the two extensions.
 | Folder | ID | Runs | Does |
 | --- | --- | --- | --- |
 | `vscode-extension/` | `cbs-consulting.vkm` | where the workspace is (local or remote) | Gateway models in Copilot Chat, the labels status bar, and in remote windows the relay socket (`src/agent.ts`) that the CLI's `forwarded` sign-in asks for credentials |
-| `vscode-extension/local/` | `cbs-consulting.vkm-host` | always on the local machine (`extensionKind: ui`) | Answers relay requests with the local CLI and its OS vault (`src/handler.ts`) |
+| `vscode-extension/local/` | `cbs-consulting.vkm-host` | always on the local machine (`extensionKind: ui`) | Answers relay requests with the local CLI and its OS vault (`src/handler.ts`), after asking the user once per remote (`src/consent.ts`) |
 
 The extensions know no gateway. Credentials, endpoints and label headers come only from the CLI's
 JSON outputs (`token --json`, `profile show --json`, `repo show --json`), typed in `src/cli.ts`.
@@ -23,7 +23,7 @@ token ever reaches a remote window.
 ## Code layout and style
 
 - Modules that need no `vscode` import (`gateway.ts`, `protocol.ts`, `credentials.ts`, `labels.ts`,
-  `local/src/handler.ts`) stay free of it, so they are tested in plain Node. Put new logic there
+  `local/src/handler.ts`, `local/src/consent.ts`) stay free of it, so they are tested in plain Node. Put new logic there
   and keep `extension.ts` and `provider.ts` thin.
 - TypeScript is `strict` with `noUnusedLocals`. Each file starts with a comment saying what it does.
 - No runtime dependencies: the packages are built with `--no-dependencies`. Dev dependencies are
