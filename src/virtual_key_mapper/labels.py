@@ -335,7 +335,8 @@ class Output:
 
     ``kind`` is "list" (formatted entries) or "json" (the metadata document, on or off). ``default``
     gives a list output's entries for the effective label keys. ``reserved`` names results the
-    gateway gives another meaning to, which must never be sent.
+    gateway gives another meaning to, which must never be sent. An output with ``on`` false is off
+    until a format switches it on; ``max_entries`` and ``max_length`` bound its entries and results.
     """
 
     name: str
@@ -343,6 +344,9 @@ class Output:
     header: str
     default: Callable[[tuple[str, ...]], tuple[str, ...]] | None = None
     reserved: Callable[[str], bool] = field(default=lambda result: False, compare=False)
+    on: bool = True
+    max_entries: int = MAX_ENTRIES
+    max_length: int = MAX_ENTRY
 
 
 @dataclass(frozen=True)
@@ -403,6 +407,8 @@ def check_overrides(outputs: Sequence[Output], overrides: Mapping[str, OutputOve
             problems.append(f"{where}: this gateway has no output '{name}'; it has: {', '.join(known) or 'none'}.")
         elif override.format is not None and known[name].kind != LIST:
             problems.append(f"{where}: output '{name}' takes no format; it can only be switched off.")
+        elif override.format is not None and len(override.format) > known[name].max_entries:
+            problems.append(f"{where}: output '{name}' takes at most {known[name].max_entries} entries.")
         elif override.format is not None:
             try:
                 compile_formats(override.format)
@@ -641,7 +647,7 @@ class LabelConfig:
                     notices.append(f"The profile's '{output.name}' output is ignored: the central rules set it.")
             elif output.name in profile_outputs:
                 override, origin = profile_outputs[output.name], "profile"
-            enabled = override.enabled if override is not None else True
+            enabled = override.enabled if override is not None else output.on
             texts: Sequence[str] = ()
             if output.kind == LIST and enabled:
                 texts = override.format if override is not None else output.default(keys) if output.default else ()
@@ -724,10 +730,10 @@ class LabelConfig:
                     result = entry.render(values)
                     if result is None:
                         continue
-                    if not _wire_text(result, MAX_ENTRY) or item.output.reserved(result):
+                    if not _wire_text(result, item.output.max_length) or item.output.reserved(result):
                         raise CredentialError(
                             f"Output '{item.output.name}': {json.dumps(entry.text)} gives {json.dumps(result[:80])}, "
-                            f"which is not 1-{MAX_ENTRY} printable ASCII characters without commas or is reserved "
+                            f"which is not 1-{item.output.max_length} printable ASCII characters without commas or is reserved "
                             "by the gateway. Nothing was sent."
                         )
                     results.append(result)

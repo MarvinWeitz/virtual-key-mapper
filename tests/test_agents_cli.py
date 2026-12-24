@@ -37,6 +37,7 @@ def tearDownModule():
 LABELS = (LabelDefinition("customer", required=True), LabelDefinition("project"))
 TAGS = header_variable("x-litellm-tags")
 METADATA = header_variable("x-litellm-spend-logs-metadata")
+CUSTOMER_ORG = header_variable("x-litellm-customer-org-alias")
 
 
 def explicit(labels, source="explicit"):
@@ -206,15 +207,15 @@ class AgentTests(unittest.TestCase):
         config = tomllib.loads("\n".join(args[index + 1] for index, value in enumerate(args) if value == "-c"))
         provider = config["model_providers"]["vkm"]
         self.assertEqual(env[provider["env_http_headers"]["x-litellm-tags"]], "customer:acme")
-        self.assertEqual(set(provider["env_http_headers"]), {"x-litellm-tags", "x-litellm-spend-logs-metadata"})
+        self.assertEqual(set(provider["env_http_headers"]), {"x-litellm-tags", "x-litellm-spend-logs-metadata", "x-litellm-customer-org-alias"})
         self.assertNotIn("env_key", provider)
         self.assertEqual(provider["auth"]["timeout_ms"], 130000)
 
     def test_header_environment_lists_every_header_and_the_readiness_flag(self):
         context, _ = _arguments(self.profile, "", None)
-        self.assertEqual(header_environment(context, None), {TAGS: None, METADATA: None, ATTRIBUTION_VARIABLE: None})
+        self.assertEqual(header_environment(context, None), {TAGS: None, METADATA: None, CUSTOMER_ORG: None, ATTRIBUTION_VARIABLE: None})
         self.assertEqual(header_environment(context, explicit({"customer": "acme"})), {
-            TAGS: "customer:acme", METADATA: metadata({"customer": "acme"}), ATTRIBUTION_VARIABLE: "1",
+            TAGS: "customer:acme", METADATA: metadata({"customer": "acme"}), CUSTOMER_ORG: None, ATTRIBUTION_VARIABLE: "1",
         })
         with self.assertRaisesRegex(CredentialError, MISSING_PHRASE):
             header_environment(context, explicit({"project": "web"}))

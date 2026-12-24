@@ -55,7 +55,7 @@ sign-in endpoints come from the gateway's discovery document and must be on the 
 | `POST /v1/chat/completions` | OpenCode, Copilot Chat extension | every request |
 
 A proxy or TLS inspection must pass these request headers unchanged: `Authorization`,
-`x-api-key`, `x-litellm-tags`, `x-litellm-spend-logs-metadata` (the labels),
+`x-api-key`, `x-litellm-tags`, `x-litellm-spend-logs-metadata`, `x-litellm-customer-org-alias` (the labels),
 `anthropic-version`, `anthropic-beta`. Streamed responses (`text/event-stream`) must not be
 buffered.
 

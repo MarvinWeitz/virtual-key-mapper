@@ -7,6 +7,10 @@ the date.
 
 ## Unreleased
 
+- A label can name the LiteLLM customer each request is charged to, for gateways that use
+  LiteLLM's Customer Management. It is off by default and tags are sent as before; switch it on with
+  `vkm profile update NAME --output 'customer=${customer}'` or in the central rules. Run
+  `vkm setup codex` and `vkm setup opencode` again once so they can send it.
 - Security, Windows: vkm no longer runs a `git.exe`, `ssh.exe` or tool that lies in the folder you
   are in. Windows looks there before `PATH`, so a repository with its own `git.exe` could have run
   it as soon as you entered the folder with the shell hook.
