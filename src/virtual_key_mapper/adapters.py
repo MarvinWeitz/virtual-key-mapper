@@ -70,6 +70,8 @@ class IntegrationContext:
 
     ``cli`` is the argv prefix that runs this CLI with the same configuration folder; tools that renew
     credentials themselves call ``cli + ("token", "--profile", NAME)`` instead of receiving ``token``.
+    It ignores the ``PYTHON*`` variables and the working directory (``-E -P``), but not packages installed
+    with ``pip install --user``, as ``-I`` would.
     ``home`` holds the integration's own nonsecret state (what setup changed, for a clean removal).
     ``labels`` is the effective label configuration; by default the profile's own labels without central rules.
     """
@@ -78,7 +80,7 @@ class IntegrationContext:
     gateway: Gateway
     token: str = field(repr=False)
     home: Path | None = None
-    cli: tuple[str, ...] = (sys.executable, "-I", "-m", "virtual_key_mapper")
+    cli: tuple[str, ...] = (sys.executable, "-E", "-P", "-m", "virtual_key_mapper")
     labels: LabelConfig | None = None
 
     def __post_init__(self) -> None:

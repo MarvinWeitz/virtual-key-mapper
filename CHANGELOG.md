@@ -83,6 +83,13 @@ the date.
   values, the models and the sign-in state. Each start makes a new token that only you can read.
 - `vkm serve` also makes changes: add and select profiles, sign in and out, set up and remove
   tools, and assign or remove a repository's labels, with the same checks as the commands.
+- Claude Code, Codex and OpenCode also get their key when vkm is installed with
+  `pip install --user`. Run `vkm setup TOOL` once more to update an existing setup.
+- Codex and the VS Code extensions wait for a slow key renewal instead of giving up after 30 or 60
+  seconds. For Codex, run `vkm setup codex` once more.
+- You no longer have to sign in again after the gateway answers a key renewal with an incomplete
+  response. A sign-in that fails in the browser shows the gateway's reason.
+- OpenCode shows a clear message when it cannot read vkm's answer, and vkm starts a little faster.
 - `vkm models list [--json]` prints the model aliases the gateway offers you, the names to pass
   to `--model` (Codex cannot list them itself). `vkm setup opencode` uses the same list.
 - Claude Code lists your gateway's models: `vkm setup claude` and `vkm run claude` turn on Claude

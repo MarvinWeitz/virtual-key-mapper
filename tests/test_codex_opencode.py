@@ -189,7 +189,7 @@ PLUGIN_CLI = """
 import json, os, sys
 args = sys.argv[1:]
 if "token" in args:
-    print(json.dumps({"access_token": "fresh", "expires_at": None}))
+    print(os.environ["VKM_TEST_TOKEN"])
 else:
     with open(os.environ["VKM_TEST_CALLS"], "a") as calls:
         calls.write(json.dumps(args) + "\\n")
@@ -212,7 +212,7 @@ try {
 class OpenCodePluginTests(ToolTestCase):
     """The generated plugin itself, under Node, with a stand-in CLI."""
 
-    def call(self, shown, headers=None):
+    def call(self, shown, headers=None, token='{"access_token": "fresh", "expires_at": null}'):
         node = shutil.which("node")
         if node is None:
             unavailable(self, "opencode", "node is not installed")
@@ -225,7 +225,8 @@ class OpenCodePluginTests(ToolTestCase):
             [node, "--input-type=module", "-e", PLUGIN_HARNESS, plugin.as_uri(), json.dumps(headers or {}),
              "https://gateway.example/v1"],
             capture_output=True, text=True, timeout=60, check=False,
-            env={**os.environ, "VKM_TEST_SHOWN": json.dumps(shown), "VKM_TEST_CALLS": str(calls)},
+            env={**os.environ, "VKM_TEST_SHOWN": shown if isinstance(shown, str) else json.dumps(shown),
+                 "VKM_TEST_TOKEN": token, "VKM_TEST_CALLS": str(calls)},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout, [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
@@ -235,6 +236,19 @@ class OpenCodePluginTests(ToolTestCase):
         stdout, calls = self.call(shown, {"X-LiteLLM-Tags": "stale", "X-LiteLLM-Spend-Logs-Metadata": "{}", "X-Trace": "t"})
         self.assertEqual(json.loads(stdout), {"X-Trace": "t", "x-litellm-tags": "customer:acme", "Authorization": "Bearer fresh"})
         self.assertEqual([call[2:] for call in calls], [["repo", "show", "--json", "--launch", "--profile", "unit", "--directory", "/work"]])
+
+    def test_unreadable_answers_block_the_request_with_a_clear_message(self):
+        shown = {"complete": True, "headers": {"x-litellm-tags": "customer:acme"}, "message": None}
+        for answers, expected in (
+            ({"shown": "Warning: not JSON"}, "cannot read the answer of 'vkm repo'"),
+            ({"shown": shown, "token": "secret-token"}, "cannot read the answer of 'vkm token'"),
+            ({"shown": shown, "token": "{}"}, "returned no credential"),
+        ):
+            with self.subTest(answers=answers):
+                stdout, _ = self.call(**answers)
+                self.assertTrue(stdout.startswith("ERROR vkm: "), stdout)
+                self.assertIn(expected, stdout)
+                self.assertNotIn("secret-token", stdout)
 
     def test_incomplete_labels_block_the_request(self):
         message = "Required labels have no value: customer for folder /work. Nothing was sent."

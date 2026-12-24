@@ -179,12 +179,18 @@ a supported vault the command fails (containers use the relay instead, section 6
   refresh token and set a retry time: 30 s, doubling to 15 minutes, never later than one
   attempt before the token becomes unusable. Concurrent callers therefore share one failed
   attempt instead of each blocking on the network.
+- An answer that carries a new refresh token but is otherwise unusable (such as one without an
+  expiry) is a temporary failure too. The new refresh token replaces the stored one, because the
+  gateway no longer accepts the old one.
 - Other client errors (e.g. `invalid_target` after a base-URL change, or an ingress 403/404)
   are retried the same way and reported as a gateway configuration problem, with the
   gateway's OAuth `error` and sanitized `error_description`.
 - A refused refresh grant (`invalid_grant` or `invalid_client`) stops renewal but keeps
   releasing the current access token until 60 s before expiry; `status` reports `re-login-required` and the CLI prints a warning
   on stderr. A renewal that changes user or team blocks the session at once.
+- One call can take 100 s: the 60 s wait and two gateway requests of 20 s. Whoever starts
+  `token` waits longer than that: Codex and the extension 130 s, the host extension 110 s,
+  the relay 120 s (`tests/test_time_limits.py`).
 - A token with 60 s or less left is never handed out; validity is measured after any slow
   network attempt.
 
@@ -471,10 +477,11 @@ Claude Code reads `~/.claude/settings.json`, project `.claude/settings.json` and
 `.claude/settings.local.json`, reloads them live, and is shared by the CLI and the official
 VS Code extension. `setup claude` writes into the user settings:
 
-- `apiKeyHelper`: `<python> -I -m virtual_key_mapper --home <folder> token --profile P
-  --require-claude-gateway`. Claude runs it on its cache interval (5 minutes) and after a 401, so
-  long sessions renew. The option refuses the token where the folder's settings send requests
-  elsewhere (see below).
+- `apiKeyHelper`: `<python> -E -P -m virtual_key_mapper --home <folder> token --profile P
+  --require-claude-gateway`. `-E -P` keeps the `PYTHON*` variables and the project folder out of the
+  helper; packages installed with `pip install --user` still load. Claude runs it on its cache
+  interval (5 minutes) and after a 401, so long sessions renew. The option refuses the token where
+  the folder's settings send requests elsewhere (see below).
   `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` would take precedence, so setup warns about them.
 - `env.ANTHROPIC_BASE_URL`: the gateway's Anthropic endpoint; optionally `model`.
 - `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`: at each start Claude asks the gateway's
@@ -585,8 +592,8 @@ env_http_headers = { "x-litellm-tags" = "VKM_HEADER_X_LITELLM_TAGS", "x-litellm-
 
 [model_providers.vkm.auth]
 command = "/path/to/python"
-args = ["-I", "-m", "virtual_key_mapper", "--home", "...", "token", "--profile", "work", "--require-attribution-env"]
-timeout_ms = 30000
+args = ["-E", "-P", "-m", "virtual_key_mapper", "--home", "...", "token", "--profile", "work", "--require-attribution-env"]
+timeout_ms = 130000
 refresh_interval_ms = 240000
 ```
 

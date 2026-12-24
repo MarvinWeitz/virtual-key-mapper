@@ -208,7 +208,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(env[provider["env_http_headers"]["x-litellm-tags"]], "customer:acme")
         self.assertEqual(set(provider["env_http_headers"]), {"x-litellm-tags", "x-litellm-spend-logs-metadata"})
         self.assertNotIn("env_key", provider)
-        self.assertEqual(provider["auth"]["timeout_ms"], 30000)
+        self.assertEqual(provider["auth"]["timeout_ms"], 130000)
 
     def test_header_environment_lists_every_header_and_the_readiness_flag(self):
         context, _ = _arguments(self.profile, "", None)
@@ -505,6 +505,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(launched.call_args.args[2].values, {"customer": "acme"})
 
     def test_keyring_refuses_plaintext_backend(self):
-        with patch("virtual_key_mapper.storage.keyring.get_keyring", return_value=object()):
+        with patch("keyring.get_keyring", return_value=object()):
             with self.assertRaises(CredentialError):
                 NativeKeyring()

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from virtual_key_mapper.auth import litellm_sso as sessions
 from virtual_key_mapper.errors import CredentialError
-from virtual_key_mapper.auth.litellm_oauth import IdentityChanged, Session
+from virtual_key_mapper.auth.litellm_oauth import IdentityChanged, Session, UnusableRenewal
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.auth.litellm_sso import SessionManager, refresh_margin
 from virtual_key_mapper.transport import HTTP_ERROR_ADVICE, GatewayError
@@ -380,6 +380,18 @@ class SessionTests(unittest.TestCase):
         self.client.refresh.side_effect = CredentialError("Gateway returned invalid JSON.")
         self.assertEqual(self.manager.token(self.profile), "access-secret")
         self.assertEqual((self.stored().needs_login, self.stored().refresh_failures), (False, 1))
+
+    def test_unusable_renewal_keeps_the_new_refresh_token_for_the_next_attempt(self):
+        self.store(self.session)
+        self.clock.now += 3600 - 600
+        self.client.refresh.side_effect = UnusableRenewal("Gateway returned an invalid token expiry.", "rotated-once")
+        self.assertEqual(self.manager.token(self.profile), "access-secret")
+        self.assertEqual((self.stored().refresh_token, self.stored().refresh_failures), ("rotated-once", 1))
+        self.clock.now += 60
+        self.client.refresh.side_effect = None
+        self.client.refresh.return_value = self.renewal()
+        self.assertEqual(self.manager.token(self.profile), "new")
+        self.assertEqual(self.client.refresh.call_args.args[0].refresh_token, "rotated-once")
 
     def test_transient_failure_near_expiry_is_an_error_but_keeps_the_grant(self):
         self.store(self.session)

@@ -71,11 +71,14 @@ export type Runner = (args: string[]) => Promise<string>;
  */
 export const cliDirectory = homedir;
 
+/** Longer than one renewal can take (docs/architecture.md, "Renewal") and than the relay waits for this computer. */
+const TIMEOUT_MS = 130000;
+
 export function runner(command: readonly string[]): Runner {
   if (!command.length) throw new CliError("Set vkm.command to the vkm CLI.", false, false);
   return (args) =>
     new Promise((resolve, reject) => {
-      execFile(command[0], [...command.slice(1), ...args], { cwd: cliDirectory(), windowsHide: true, maxBuffer: 4 << 20, timeout: 60000 },
+      execFile(command[0], [...command.slice(1), ...args], { cwd: cliDirectory(), windowsHide: true, maxBuffer: 4 << 20, timeout: TIMEOUT_MS },
         (error, stdout, stderr) => {
           if (!error) return resolve(stdout);
           const notFound = (error as NodeJS.ErrnoException).code === "ENOENT";

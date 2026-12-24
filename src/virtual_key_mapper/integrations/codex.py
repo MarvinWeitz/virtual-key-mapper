@@ -36,6 +36,8 @@ _TABLES = ("# >>> vkm tables: managed by 'vkm setup codex' >>>", "# <<< vkm tabl
 _CLEARED = ("OPENAI_API_KEY", "OPENAI_BASE_URL")
 NO_DAEMON = "--no-daemon"
 _REPLACED = "# Replaced by 'vkm setup codex --replace'; '--remove' puts it back: "
+# Longer than one renewal can take: waiting for another process's renewal, then two slow gateway requests.
+TOKEN_TIMEOUT_MS = 130000
 
 
 def config_path(environ: Mapping[str, str] | None = None) -> Path:
@@ -103,7 +105,7 @@ class Codex:
             "base_url": context.gateway.endpoint(Api.OPENAI_RESPONSES),
             "wire_api": "responses",
             "env_http_headers": headers,
-            "auth": {"command": command[0], "args": list(command[1:]), "timeout_ms": 30000, "refresh_interval_ms": 240000},
+            "auth": {"command": command[0], "args": list(command[1:]), "timeout_ms": TOKEN_TIMEOUT_MS, "refresh_interval_ms": 240000},
         }
 
     # Launch

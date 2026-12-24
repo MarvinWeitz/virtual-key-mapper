@@ -18,7 +18,10 @@ function localCommand(): string[] {
   return Array.isArray(command) && command.length ? command : ["vkm"];
 }
 
-function runner(timeout = 60000): Run {
+/** Longer than one renewal can take (docs/architecture.md, "Renewal"), shorter than the relay's client waits. */
+const TIMEOUT_MS = 110000;
+
+function runner(timeout = TIMEOUT_MS): Run {
   const command = localCommand();
   return (args) => new Promise((resolve, reject) => {
     // Started in the home folder, so that no folder a window was opened from can replace the CLI.
