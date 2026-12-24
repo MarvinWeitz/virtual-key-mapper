@@ -21,6 +21,7 @@ in (`customer = "acme"`), and nothing is sent while a required label has no valu
 | `vscode-extension/local/` | The companion extension `cbs-consulting.vkm-host` that runs on the local machine. |
 | `skills/`, `plugin.json`, `.claude-plugin/` | The `vkm-setup` agent skill for users, published as the plugin `virtual-key-mapper` in the cbs agentic marketplace. Not the contributor skills in `.claude/skills/`. |
 | `ci/agents/` | Pinned versions of the real agents for the live tests. |
+| `.devcontainer/` | The dev container for working on this repository. |
 | `ci/devcontainer/` | The dev container test (host side and container side). |
 | `docs/` | Architecture, adapters, labels, network, testing. `docs/plan/` is historical; do not update it. |
 | `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/` | The guide for human contributors, the security policy, the code of conduct, issue and pull request templates and Dependabot. Keep `CONTRIBUTING.md` in line with the rules here. |

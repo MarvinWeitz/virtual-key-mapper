@@ -1,0 +1,11 @@
+// For working on this repository. The dev container that CI tests vkm in is in ci/devcontainer.
+{
+  "name": "virtual-key-mapper",
+  "image": "mcr.microsoft.com/devcontainers/python:3.13-trixie",
+  "features": {
+    "ghcr.io/devcontainers/features/node:2": {
+      "version": "22"
+    }
+  },
+  "postCreateCommand": "python -m pip install -e . && npm ci --ignore-scripts --prefix vscode-extension"
+}

@@ -38,7 +38,7 @@ jobs:
       # About 30 hours of hourly retries on main; GitHub allows 50 re-runs of a run.
       MAX_ATTEMPTS: 30
       # The jobs that only sum up the others: they fail when a job they need never started.
-      SUMMARY_JOBS: '["Test features", "Tested on macOS"]'
+      SUMMARY_JOBS: '["Test", "Tested on macOS"]'
     steps:
       - name: Run the jobs that never got a runner again
         env:

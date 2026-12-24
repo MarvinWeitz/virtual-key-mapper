@@ -9,6 +9,9 @@ updates:
     # A bad release is often pulled within days; wait before proposing it. Security updates don't wait.
     cooldown:
       default-days: 7
+    groups:
+      pip-minor-and-patch:
+        update-types: [minor, patch]
     labels: [dependencies]
   - package-ecosystem: npm
     directories: [/vscode-extension, /vscode-extension/local]
@@ -34,5 +37,17 @@ updates:
       default-days: 7
     groups:
       actions-minor-and-patch:
+        update-types: [minor, patch]
+    labels: [dependencies, no changelog]
+  # The Features of .devcontainer.
+  - package-ecosystem: devcontainers
+    directory: /
+    schedule:
+      interval: weekly
+    # A bad release is often pulled within days; wait before proposing it. Security updates don't wait.
+    cooldown:
+      default-days: 7
+    groups:
+      devcontainers-minor-and-patch:
         update-types: [minor, patch]
     labels: [dependencies, no changelog]

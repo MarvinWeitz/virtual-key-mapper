@@ -193,7 +193,7 @@ jobs:
     # The single check that branch protection requires, so the rule does not have to list every
     # job and platform above. always() makes it run, and fail, when one of them fails; a skipped
     # required check would count as passing.
-    name: Test features
+    name: Test
     # Runs without macOS on pull requests and in the merge queue, and fails when a macOS job fails or
     # is cancelled where it runs (main, by hand).
     needs: [plan, test, live, vault, devcontainer, vscode-extension]
@@ -208,7 +208,7 @@ jobs:
           done
 
   # Release reads this check to know that the commit passed on macOS too: the merge queue skips macOS
-  # on the same commit, so "Test features" alone does not say so.
+  # on the same commit, so "Test" alone does not say so.
   macos-summary:
     name: Tested on macOS
     needs: [plan, test-summary]

@@ -22,7 +22,8 @@ Never paste a token, a refresh token or a `proxy.key` into an issue. `vkm status
 ## Making a change
 
 1. Fork the repository and create a branch from `main`.
-2. Install the package from your checkout (Python 3.11 or newer):
+2. Open the repository in its dev container, which has Python, Node.js and the package installed.
+   Or install the package from your checkout yourself (Python 3.11 or newer):
 
    ```bash
    python -m venv .venv && .venv/bin/python -m pip install -e .
@@ -56,16 +57,16 @@ Never paste a token, a refresh token or a `proxy.key` into an issue. `vkm status
 6. Add a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) that describes the change for
    users. A pull request that changes nothing a user notices, such as a CI, test or
    documentation fix, gets the label "no changelog" instead.
-7. Open a pull request against `main` and fill in the template. It needs the checks **Test
-   features** and **Changelog entry**.
+7. Open a pull request against `main` and fill in the template. It needs the checks **Test**
+   and **Changelog entry**.
 8. Once the checks pass and the pull request is approved, choose **Merge when ready**. Pull
    requests are merged through a merge queue: GitHub tests each one on top of `main` and the
    pull requests queued ahead of it, and merges it when the checks pass there too. You don't have
    to update your branch with `main` first. Because GitHub has few macOS runners, macOS is tested
    on `main` after the merge; to test it earlier, run "CLI checks" by hand on your branch.
 
-Dependabot's minor and patch updates to npm packages and GitHub Actions are approved and queued
-automatically once their checks pass. Major updates and pip updates wait for a maintainer.
+A maintainer adds Dependabot's updates to the merge queue once their checks pass. Nothing merges on
+its own. pip updates also need a changelog line.
 
 Do not change the version: it is raised only when a release is prepared.
 

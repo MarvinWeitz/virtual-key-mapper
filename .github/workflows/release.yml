@@ -3,7 +3,7 @@ name: Release
 # entry and both VS Code extensions (.vsix) attached. Started by hand from the
 # Actions tab; nothing is published until a maintainer approves the "release" environment.
 #
-# Only a commit on main whose CI passed (the "Test features" check), on macOS too ("Tested on macOS"),
+# Only a commit on main whose CI passed (the "Test" check), on macOS too ("Tested on macOS"),
 # can be released. The package and the extensions are built in jobs that cannot publish; the publish
 # job runs no project or dependency code and only uploads what they built.
 #
@@ -60,11 +60,11 @@ jobs:
             echo "::error::$SHA is not on main. Merge it first."
             exit 1
           fi
-          # One line per "Test features" run on this commit (push, merge queue): all must have passed.
-          CI=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=Test%20features&per_page=100" \
+          # One line per "Test" run on this commit (push, merge queue): all must have passed.
+          CI=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=Test&per_page=100" \
             --jq '.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status')
           if [ -z "$CI" ] || grep -qvx success <<< "$CI"; then
-            echo "::error::CI has not passed on $SHA (Test features: $(tr '\n' ' ' <<< "${CI:-never ran}")). Wait for it, or re-run its failed jobs."
+            echo "::error::CI has not passed on $SHA (Test: $(tr '\n' ' ' <<< "${CI:-never ran}")). Wait for it, or re-run its failed jobs."
             exit 1
           fi
           # The merge queue skips macOS; the push to main and runs started by hand test it on the same commit.
