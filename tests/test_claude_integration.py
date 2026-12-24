@@ -13,7 +13,7 @@ from virtual_key_mapper.adapters import Credential, IntegrationContext
 from virtual_key_mapper.cli import main
 from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.integrations.claude import (
-    DISCOVERY, GUARD_SECONDS, HOOK_SECONDS, PROFILE_VARIABLE, REQUIRE_GATEWAY, Claude, settings_path,
+    DISCOVERY, GUARD_SECONDS, HOOK_SECONDS, PROFILE_VARIABLE, RELOAD_SECONDS, REQUIRE_GATEWAY, Claude, settings_path,
 )
 from virtual_key_mapper.integrations.common import shell_command
 from virtual_key_mapper.labels import (
@@ -87,14 +87,29 @@ class SetupTests(ClaudeTestCase):
         self.assertTrue(guard["command"].endswith(shell_command(["claude", "guard", "--profile", "unit"]) + " || exit 2"))
         self.assertEqual((guard["timeout"], guard["onFailure"]), (HOOK_SECONDS, "block"))
         self.assertLess(GUARD_SECONDS, HOOK_SECONDS)
+        (start,) = data["hooks"]["SessionStart"]
+        self.assertTrue(start["hooks"][0]["command"].endswith(shell_command(["claude", "prepare", "--profile", "unit"])))
 
     def test_setup_replaces_the_hook_of_an_older_version(self):
         self.settings.parent.mkdir()
         old = {"type": "command", "command": "python -I -m virtual_key_mapper claude guard --profile unit"}
         self.settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [old]}]}}), encoding="utf-8")
         self.claude.setup(self.context)
+        self.claude.setup(self.context)
         (entry,) = self.read()["hooks"]["UserPromptSubmit"]
         self.assertEqual(entry["hooks"][0]["onFailure"], "block")
+        self.assertEqual(len(self.read()["hooks"]["SessionStart"]), 1)
+        self.claude.remove(self.context)
+        self.assertEqual(self.read(), {})
+
+    def test_remove_keeps_other_session_start_hooks(self):
+        self.settings.parent.mkdir()
+        other = {"SessionStart": [{"hooks": [{"type": "command", "command": "other-hook"}]}]}
+        self.settings.write_text(json.dumps({"hooks": other}), encoding="utf-8")
+        self.claude.setup(self.context)
+        self.assertEqual(len(self.read()["hooks"]["SessionStart"]), 2)
+        self.claude.remove(self.context)
+        self.assertEqual(self.read()["hooks"], other)
 
     def test_setup_refuses_another_tools_credential_setup_unless_replacing(self):
         for existing in ({"apiKeyHelper": "vault-cli get key"}, {"env": {"ANTHROPIC_BASE_URL": "https://other.example"}}):
@@ -272,7 +287,9 @@ class GuardTests(ClaudeTestCase):
         context = IntegrationContext(profile, gateway_for(profile), "", self.home)
         self.assertIsNone(self.guard(headers="x-litellm-tags: customer:acme,project:webshop", context=context))
         # A stale metadata header the configuration no longer sends is not equal.
+        self.user_headers("x-litellm-spend-logs-metadata: {}")
         self.assertIn("Send the prompt again", self.guard(headers=HEADERS, context=context))
+        self.assertEqual(self.written(), "x-litellm-tags: customer:acme,project:webshop")
 
     def test_no_label_definitions_send_only_the_repository(self):
         profile = Profile("unit", "https://gateway.example", {"team_id": "t"})
@@ -343,6 +360,70 @@ class GuardTests(ClaudeTestCase):
         self.assertEqual(data["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-Trace: t\n" + HEADERS)
         self.guard(attribution(customer=None), HEADERS)
         self.assertEqual(self.read(self.local)["env"], {"ANTHROPIC_CUSTOM_HEADERS": "X-Trace: t", "A": "1"})
+
+    def user_headers(self, value):
+        self.settings.parent.mkdir(exist_ok=True)
+        self.settings.write_text(json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": value}}), encoding="utf-8")
+
+    def written(self):
+        return self.read(self.local).get("env", {}).get("ANTHROPIC_CUSTOM_HEADERS")
+
+    def test_headers_of_the_user_settings_are_repeated(self):
+        # The local file outranks the user settings, and Claude uses only one ANTHROPIC_CUSTOM_HEADERS.
+        self.user_headers("X-Team: core\nAuthorization: Bearer other\nx-litellm-tags: customer:other\nnot a header")
+        self.guard()
+        self.assertEqual(self.written(), "X-Team: core\n" + HEADERS)
+        self.assertIsNone(self.guard(headers=self.written()))
+        self.guard(attribution(customer=None), self.written())
+        self.assertIsNone(self.written(), "the user settings apply again")
+
+    def test_headers_of_the_shared_settings_outrank_the_users(self):
+        self.user_headers("X-Team: core")
+        self.local.parent.mkdir(parents=True)
+        shared = self.local.with_name("settings.json")
+        shared.write_text(json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Shared: s\nX-Trace: shared"}}), encoding="utf-8")
+        self.local.write_text(json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Trace: mine"}}), encoding="utf-8")
+        self.guard()
+        self.assertEqual(self.written(), "X-Shared: s\nX-Trace: mine\n" + HEADERS)
+
+    def prepare(self, attribution=ATTRIBUTION, headers="", **environ):
+        environ = {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_CUSTOM_HEADERS": headers, **environ}
+        return self.claude.prepare(self.context, self.sub, self.checkout, attribution, environ)
+
+    def test_a_session_start_writes_the_headers_for_the_first_prompt(self):
+        self.assertTrue(self.prepare())
+        self.assertEqual(self.written(), HEADERS)
+        self.assertIsNone(self.guard(headers=self.written()))
+        self.assertFalse(self.prepare(headers=HEADERS), "nothing to wait for")
+        self.assertFalse(self.prepare())
+        self.assertTrue(self.prepare(attribution("globex"), HEADERS))
+        self.assertIn("customer:globex", self.written())
+        self.user_headers("X-Team: core")
+        self.assertTrue(self.prepare(attribution("globex"), self.written()))
+        self.assertIn("X-Team: core", self.written())
+
+    def test_a_session_start_leaves_what_the_guard_decides(self):
+        explicit = attribution(source="explicit", detail="--label")
+        self.assertFalse(self.prepare(attribution(customer=None)))
+        self.assertFalse(self.prepare(explicit))
+        self.assertFalse(self.prepare(headers=HEADERS), "'run claude' passes the headers itself")
+        self.assertFalse(self.prepare(ANTHROPIC_BASE_URL="https://other.example"))
+        self.assertFalse(self.local.exists())
+
+    def test_a_worktree_blocked_by_the_main_checkouts_headers_says_so(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(self.repo)]
+        subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", "x"], check=True, capture_output=True)
+        worktree = self.root / "worktree"
+        subprocess.run([*git, "worktree", "add", "--quiet", str(worktree)], check=True, capture_output=True)
+        checkout = Checkout(worktree, "github.com/acme/web", None)
+        environ = {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_CUSTOM_HEADERS": "x-litellm-tags: customer:old"}
+        main = self.repo / ".claude" / "settings.local.json"
+        main.parent.mkdir()
+        main.write_text(json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": "x-litellm-tags: customer:old"}}), encoding="utf-8")
+        self.claude.guard(self.context, worktree, checkout, ATTRIBUTION, environ)
+        reason = self.claude.guard(self.context, worktree, checkout, ATTRIBUTION, environ)
+        self.assertIn(str(main.resolve()), reason)
+        self.assertIn("vkm run claude", reason)
 
     def test_refresh_with_missing_labels_removes_the_headers(self):
         self.guard()
@@ -495,6 +576,19 @@ class CliTests(ClaudeTestCase):
         self.assertIn(
             "x-litellm-tags: customer:globex,project:webshop", self.read(local)["env"]["ANTHROPIC_CUSTOM_HEADERS"],
         )
+
+    def test_prepare_writes_silently_and_waits_until_claude_has_loaded_it(self):
+        call = ("claude", "prepare", "--profile", "unit")
+        with patch("virtual_key_mapper.cli.time") as clock:
+            wait = clock.sleep
+            self.assertEqual(self.call(*call, stdin=json.dumps({"cwd": str(self.repo)})), (0, "", ""))
+            self.assertEqual(self.call("claude", "prepare", "--profile", "removed", stdin="{"), (0, "", ""))
+            wait.assert_not_called()
+            self.bind("customer=acme")
+            self.assertEqual(self.call(*call, stdin=json.dumps({"cwd": str(self.repo)})), (0, "", ""))
+            wait.assert_called_once_with(RELOAD_SECONDS)
+        headers = self.read(self.claude.local_settings(self.repo, self.repo))["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        self.assertIsNone(self.guard({"ANTHROPIC_CUSTOM_HEADERS": headers}))
 
     def test_the_launch_marker_counts_as_explicit_labels(self):
         self.bind("customer=acme")

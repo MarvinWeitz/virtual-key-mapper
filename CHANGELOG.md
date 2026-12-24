@@ -7,6 +7,13 @@ the date.
 
 ## Unreleased
 
+- Claude Code sends your first prompt in a new repository or worktree right away, also with
+  `claude -p` in scripts: vkm now sets the labels when the session starts, which takes about 2 seconds
+  longer that one time. Before, vkm blocked that prompt once and asked you to send it again; that
+  still happens when the labels change during a session. Run `vkm setup claude` again to get this.
+- Headers you set in `ANTHROPIC_CUSTOM_HEADERS` in your Claude Code user settings, or a repository in
+  its own, are sent along with the labels again. The file vkm writes in each repository hid them, and
+  so did `vkm run claude`.
 - Claude Code no longer sends a prompt without its labels when vkm's label check is slow, crashes or
   cannot start (for example after the Python that vkm was installed with is gone): the prompt is
   blocked. Run `vkm setup claude` again to get this. A check that takes too long to be stopped by

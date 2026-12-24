@@ -13,6 +13,7 @@ from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.labels import LAUNCH_VARIABLE, MISSING_PHRASE, NO_LABELS_NOTICE, Choice, LabelDefinition, OutputOverride
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.repositories import Checkout, RepositoryStore
+from isolation import isolate_tool_configuration
 
 LABELS = (LabelDefinition("customer", required=True, description="Who pays"), LabelDefinition("project"))
 CHOICES = (LabelDefinition(
@@ -22,6 +23,7 @@ CHOICES = (LabelDefinition(
 
 class LabelCliTests(unittest.TestCase):
     def setUp(self):
+        isolate_tool_configuration(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name).resolve()

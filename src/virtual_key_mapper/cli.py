@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Sequence
 
@@ -20,7 +21,7 @@ from .integrations.common import (
     ATTRIBUTION_VARIABLE, HEADER_PREFIX, header_environment, header_variable, launch_labels,
     require_attribution_environment,
 )
-from .integrations.claude import GUARD_SECONDS, PROFILE_VARIABLE, REQUIRE_GATEWAY
+from .integrations.claude import GUARD_SECONDS, PROFILE_VARIABLE, RELOAD_SECONDS, REQUIRE_GATEWAY
 from .registry import AUTH, GATEWAYS, INTEGRATIONS, auth_for, gateway_for, gateway_outputs
 from .repositories import RepositoryStore, find_checkout
 from .resolve import load_config, missing_error
@@ -546,6 +547,34 @@ def _guard_expired() -> None:
     os._exit(0)
 
 
+def _claude_session(context: Context):
+    """What a Claude Code hook works on: the session's profile, its starting directory, checkout and labels."""
+    try:
+        data = json.loads(sys.stdin.read(1_048_576) or "{}")
+    except (ValueError, RecursionError):
+        data = {}
+    # Claude reads local settings for the directory it started in, which the payload's cwd leaves after a cd.
+    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or (data.get("cwd") if isinstance(data, dict) else None)
+    context = _launched(context)
+    directory = Path(cwd).resolve() if isinstance(cwd, str) and cwd else Path.cwd().resolve()
+    checkout = find_checkout(directory)
+    # A session that 'run claude --label' started passes with its own labels: the launch marker is explicit.
+    return context, directory, checkout, context.resolve(directory, checkout, launch_labels(os.environ), "ignore")
+
+
+def claude_prepare(context: Context) -> None:
+    """SessionStart hook: write the folder's label headers before the first prompt, so it is not blocked once.
+
+    Prints nothing, because Claude Code would show it to the model, and never fails: the guard checks every prompt.
+    """
+    try:
+        context, directory, checkout, attribution = _claude_session(context)
+        if CLAUDE.prepare(context.integration(), directory, checkout, attribution, os.environ):
+            time.sleep(RELOAD_SECONDS)  # Claude Code holds the first prompt until this hook is done.
+    except Exception:  # noqa: BLE001 - the guard reports it with the prompt.
+        pass
+
+
 def claude_guard(context: Context) -> None:
     """UserPromptSubmit hook: print a block decision unless the prompt will carry the right labels.
 
@@ -556,17 +585,7 @@ def claude_guard(context: Context) -> None:
     limit.daemon = True
     limit.start()
     try:
-        data = json.loads(sys.stdin.read(1_048_576) or "{}")
-    except (ValueError, RecursionError):
-        data = {}
-    # Claude reads local settings for the directory it started in, which the payload's cwd leaves after a cd.
-    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or (data.get("cwd") if isinstance(data, dict) else None)
-    try:
-        context = _launched(context)
-        directory = Path(cwd).resolve() if isinstance(cwd, str) and cwd else Path.cwd().resolve()
-        checkout = find_checkout(directory)
-        # A session that 'run claude --label' started passes with its own labels: the launch marker is explicit.
-        attribution = context.resolve(directory, checkout, launch_labels(os.environ), "ignore")
+        context, directory, checkout, attribution = _claude_session(context)
         reason = CLAUDE.guard(context.integration(), directory, checkout, attribution, os.environ)
     except CredentialError as error:
         reason = f"vkm: {error}"
@@ -781,11 +800,17 @@ def parser() -> argparse.ArgumentParser:
     command.set_defaults(handler=setup_tool)
 
     claude = commands.add_parser("claude", help="Claude Code hooks installed by 'setup claude'.")
-    guard = claude.add_subparsers(dest="action", required=True).add_parser(
+    actions = claude.add_subparsers(dest="action", required=True)
+    command = actions.add_parser(
         "guard", help="UserPromptSubmit hook: assign the labels and block prompts that would be sent without them.",
     )
-    _profile_option(guard)
-    guard.set_defaults(handler=claude_guard)
+    _profile_option(command)
+    command.set_defaults(handler=claude_guard)
+    command = actions.add_parser(
+        "prepare", help="SessionStart hook: assign the labels before the first prompt.",
+    )
+    _profile_option(command)
+    command.set_defaults(handler=claude_prepare)
 
     return root
 

@@ -172,8 +172,8 @@ the terminal, so prefer passing the values. Run `vkm repo show` again to confirm
 
 - `vkm status` shows `"state": "ready"`.
 - `vkm repo show` exits with 0 in the repositories the user works in.
-- The user sends one prompt with each connected tool. Claude Code asks once to send the first
-  prompt in a repository again; that is expected.
+- The user sends one prompt with each connected tool. When a label changes during a Claude Code
+  session, Claude Code asks once to send the prompt again; that is expected.
 
 ## When something fails
 

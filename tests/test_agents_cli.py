@@ -23,6 +23,7 @@ from virtual_key_mapper.integrations.opencode import _opencode_command, _opencod
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.registry import INTEGRATIONS, gateway_for
 from virtual_key_mapper.storage import NativeKeyring
+from isolation import TOOL_CONFIGURATION, isolate_tool_configuration
 from test_sessions import MemoryStore, make_session
 
 
@@ -76,11 +77,13 @@ def launch(agent, profile, token, args, model=None, labels=None):
 
 class AgentTests(unittest.TestCase):
     def setUp(self):
+        isolate_tool_configuration(self)
+        self.configuration = {name: os.environ[name] for name in TOOL_CONFIGURATION}  # For tests that clear the rest.
         self.profile = Profile("a", "https://example.com", {"team_id": "team-a"}, labels=LABELS)
 
     def test_claude_gets_a_renewing_helper_instead_of_a_token(self):
         inherited = {"ANTHROPIC_API_KEY": "old", "ANTHROPIC_AUTH_TOKEN": "old", "CLAUDE_CODE_USE_BEDROCK": "1"}
-        with patch.dict(os.environ, inherited, clear=True):
+        with patch.dict(os.environ, {**inherited, **self.configuration}, clear=True):
             args, env = agent_command("claude", self.profile, "secret", ["--resume"], "alias")
             self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "old")
         self.assertEqual((args[:2], args[3:]), (["claude", "--settings"], ["--resume"]))
@@ -115,7 +118,8 @@ class AgentTests(unittest.TestCase):
         resolved = explicit({"customer": "acme"}, source="file")
         mixed = Attribution((Label("customer", "acme", "explicit", "--label"), Label("project", None, "explicit", "--label")))
         for agent in ("claude", "codex", "opencode"):
-            with self.subTest(agent=agent), patch.dict(os.environ, {LAUNCH_VARIABLE: '{"customer":"stale"}'}, clear=True):
+            with self.subTest(agent=agent), \
+                    patch.dict(os.environ, {LAUNCH_VARIABLE: '{"customer":"stale"}', **self.configuration}, clear=True):
                 context, _ = _arguments(self.profile, "secret", None)
                 _, env = INTEGRATIONS[agent].command(context, resolved, [], "alias")
                 self.assertNotIn(LAUNCH_VARIABLE, env)  # A resolved value is not a launch choice; the stale one goes.
@@ -128,7 +132,8 @@ class AgentTests(unittest.TestCase):
     def test_label_headers_are_isolated_for_every_adapter(self):
         a, b = {"customer": "acme", "project": "web"}, {"customer": "globex"}
         for agent in ("claude", "codex", "opencode"):
-            with self.subTest(agent=agent), patch.dict(os.environ, {LAUNCH_VARIABLE: "parent"}, clear=True):
+            with self.subTest(agent=agent), \
+                    patch.dict(os.environ, {LAUNCH_VARIABLE: "parent", **self.configuration}, clear=True):
                 args_a, env_a = agent_command(agent, self.profile, "same-secret", [], "alias", a)
                 args_b, env_b = agent_command(agent, self.profile, "same-secret", [], "alias", b)
                 self.assertEqual(json.loads(env_a[LAUNCH_VARIABLE]), a)
@@ -166,6 +171,21 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(os.environ["ANTHROPIC_CUSTOM_HEADERS"], existing)
         self.assertEqual(
             claude_settings(args)["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-Trace: trace\nx-litellm-tags: customer:acme",
+        )
+
+    def test_claude_keeps_the_headers_of_the_user_settings(self):
+        # --settings outranks them, and they outrank the environment.
+        settings = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        settings.parent.mkdir()
+        user = "X-Team: core\nx-api-key: other\nx-litellm-tags: customer:old"
+        settings.write_text(json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": user}}), encoding="utf-8")
+        profile = Profile(
+            "a", "https://example.com", {"team_id": "team-a"}, labels=LABELS, outputs={"metadata": OutputOverride(None, False)},
+        )
+        with patch.dict(os.environ, {"ANTHROPIC_CUSTOM_HEADERS": "X-Trace: trace"}):
+            args, _ = agent_command("claude", profile, "secret", [], labels={"customer": "acme"})
+        self.assertEqual(
+            claude_settings(args)["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-Team: core\nx-litellm-tags: customer:acme",
         )
 
     def test_codex_unsets_inherited_header_variables_for_omitted_headers(self):
@@ -348,6 +368,7 @@ class AgentTests(unittest.TestCase):
 
 class CliTests(unittest.TestCase):
     def setUp(self):
+        isolate_tool_configuration(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
