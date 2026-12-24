@@ -1,9 +1,10 @@
 name: Retry unstarted jobs
 # GitHub sometimes finds no macOS runner and cancels the job without running a step. That turns the weekly
 # "Latest agents" run, or a "CLI checks" run on main or started by hand, red although nothing was tested
-# there, and a release needs the macOS pass on main. This runs such jobs again, up to MAX_ATTEMPTS
-# attempts per run: right after a run ends, and every three hours for the newest commit on main, in case
-# the run's end did not start this workflow.
+# there, and a release needs the macOS pass on main. This runs such jobs again: once right after a run
+# ends, and then once an hour for the newest commit on main, up to MAX_ATTEMPTS attempts. GitHub cancels a
+# job after about 20 minutes without a machine, so retrying only hourly makes the attempts last more than
+# a day.
 #
 # Only runs whose failed jobs all never got a runner are re-run (the summary jobs that fail because of
 # them aside). A test that really failed is never re-run. Merge queue runs are left alone: the queue has
@@ -13,7 +14,7 @@ on:
     workflows: [Latest agents, CLI checks]
     types: [completed]
   schedule:
-    - cron: "41 */3 * * *"
+    - cron: "41 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,14 +28,15 @@ jobs:
   retry:
     if: >-
       github.event_name != 'workflow_run'
-      || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event != 'merge_group')
+      || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+          && github.event.workflow_run.event != 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: repos/${{ github.repository }}
-      # GitHub allows 50 re-runs of a run; macOS machines are usually back within a day.
-      MAX_ATTEMPTS: 10
+      # About 30 hours of hourly retries on main; GitHub allows 50 re-runs of a run.
+      MAX_ATTEMPTS: 30
       # The jobs that only sum up the others: they fail when a job they need never started.
       SUMMARY_JOBS: '["Test features", "Tested on macOS"]'
     steps:
