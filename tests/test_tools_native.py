@@ -156,7 +156,7 @@ class NativeToolCase(unittest.TestCase):
         env = {**self.environment, **(environment or {}), "PWD": str(directory)}
         result = subprocess.run(
             argv, cwd=directory, env=env, capture_output=True, text=True,
-            timeout=300, check=False,
+            stdin=subprocess.DEVNULL, timeout=300, check=False,  # 'opencode run' waits for an open stdin to end.
         )
         return result.stdout + result.stderr
 
@@ -290,6 +290,12 @@ class NativeOpenCodeTests(NativeToolCase):
     def setUp(self):
         super().setUp()
         self.binary = os.environ["VKM_TEST_OPENCODE_BINARY"]
+        # Every new configuration folder makes OpenCode fetch a model list and install its plugin
+        # package, and wait for both before it exits. The tests need neither, so keep them off the network.
+        self.environment.update({
+            "OPENCODE_DISABLE_MODELS_FETCH": "1",
+            "npm_config_offline": "true", "npm_config_cache": str(self.root / "npm-cache"),
+        })
         with patch.dict(os.environ, {"PATH": str(Path(self.binary).parent) + os.pathsep + os.environ.get("PATH", "")}):
             self.cli("setup", "opencode", "--model", "alias")
         self.stub_plugin()
