@@ -3,9 +3,9 @@ name: Release
 # entry and both VS Code extensions (.vsix) attached. Started by hand from the
 # Actions tab; nothing is published until a maintainer approves the "release" environment.
 #
-# Only a commit on main whose CI passed (the "Test features" check) can be released. The package and
-# the extensions are built in jobs that cannot publish; the publish job runs no project or
-# dependency code and only uploads what they built.
+# Only a commit on main whose CI passed (the "Test features" check), on macOS too ("Tested on macOS"),
+# can be released. The package and the extensions are built in jobs that cannot publish; the publish
+# job runs no project or dependency code and only uploads what they built.
 #
 # PyPI accepts the upload because this workflow is the project's trusted publisher (pypi.org ->
 # virtual-key-mapper -> Publishing: owner cbs-consulting, repository virtual-key-mapper, workflow
@@ -65,6 +65,13 @@ jobs:
             --jq '.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status')
           if [ -z "$CI" ] || grep -qvx success <<< "$CI"; then
             echo "::error::CI has not passed on $SHA (Test features: $(tr '\n' ' ' <<< "${CI:-never ran}")). Wait for it, or re-run its failed jobs."
+            exit 1
+          fi
+          # Pushes to main skip macOS; the merge queue and runs started by hand test it on the same commit.
+          MACOS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=Tested%20on%20macOS&per_page=100" \
+            --jq '.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status')
+          if [ -z "$MACOS" ] || grep -qvx success <<< "$MACOS"; then
+            echo "::error::$SHA has not passed on macOS (Tested on macOS: $(tr '\n' ' ' <<< "${MACOS:-never ran}")). Run the \"CLI checks\" workflow by hand on main (Actions tab, Run workflow), or re-run its failed jobs."
             exit 1
           fi
           # The tests check that the package and both extensions carry the same version.

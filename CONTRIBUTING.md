@@ -61,7 +61,8 @@ Never paste a token, a refresh token or a `proxy.key` into an issue. `vkm status
 8. Once the checks pass and the pull request is approved, choose **Merge when ready**. Pull
    requests are merged through a merge queue: GitHub tests each one on top of `main` and the
    pull requests queued ahead of it, and merges it when the checks pass there too. You don't have
-   to update your branch with `main` first.
+   to update your branch with `main` first. macOS is tested only there, because GitHub has few
+   macOS runners; to test it earlier, run "CLI checks" by hand on your branch.
 
 Dependabot's minor and patch updates to npm packages and GitHub Actions are approved and queued
 automatically once their checks pass. Major updates and pip updates wait for a maintainer.
