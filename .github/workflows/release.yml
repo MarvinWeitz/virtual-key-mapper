@@ -1,7 +1,7 @@
 name: Release
 # Publishes a tested commit: the CLI on PyPI and a GitHub release with the version's CHANGELOG.md
 # entry and both VS Code extensions (.vsix) attached. Started by hand from the
-# Actions tab; nothing is published until a maintainer approves the "release" environment.
+# Actions tab; nothing is published until a maintainer approves the "pypi" environment.
 #
 # Only a commit on main whose CI passed (the "Test" check), on macOS too ("Tested on macOS"),
 # can be released. The package and the extensions are built in jobs that cannot publish; the publish
@@ -9,7 +9,7 @@ name: Release
 #
 # PyPI accepts the upload because this workflow is the project's trusted publisher (pypi.org ->
 # virtual-key-mapper -> Publishing: owner cbs-consulting, repository virtual-key-mapper, workflow
-# release.yml, environment release), so no PyPI token is stored here. The extensions are uploaded to
+# release.yml, environment pypi), so no PyPI token is stored here. The extensions are uploaded to
 # the Visual Studio Marketplace by hand from the release (README, Releases): no store token either.
 #
 # The workflow can be run again; whatever was already published for this version is skipped.
@@ -155,7 +155,7 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: release
+    environment: pypi
     permissions:
       contents: write # the GitHub release
       id-token: write # PyPI trusted publishing

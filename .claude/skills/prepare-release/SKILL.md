@@ -53,7 +53,7 @@ entries. Then tell the person the remaining steps, which only a maintainer can d
 1. Merge the pull request.
 2. Wait for CI on `main` to pass; the workflow refuses a commit without it.
 3. Actions → Release → Run workflow on `main`. Optionally run it first with "dry run".
-4. Approve the `release` environment. The workflow publishes to PyPI and creates the GitHub
+4. Approve the `pypi` environment. The workflow publishes to PyPI and creates the GitHub
    release `vX.Y.Z` with both `.vsix` files.
 5. Upload `vkm.vsix` and `vkm-host.vsix` to the Visual Studio Marketplace by hand (README, "Releases").
 
