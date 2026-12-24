@@ -38,6 +38,10 @@ the date.
   works as soon as you add one.
 - In PowerShell, the hook's `codex` passes on piped input, as in `Get-Content prompt.txt | codex exec -`.
 - The README says which Codex version vkm needs: 0.161 or newer.
+- A central rules server that hangs no longer delays every prompt and folder change by 20 seconds:
+  after a failed request vkm works with the last good copy of the rules for 5 minutes before it asks
+  again. That copy is now also used when something other than a web server answers, such as a
+  misconfigured proxy; this ended in a Python error before.
 - New agent skill `vkm-setup`: a coding agent can now set up vkm for you. It checks the
   installation, adds your gateway profile, has you sign in, connects Claude Code, Codex, OpenCode
   or other tools through the local proxy, and assigns a repository's labels. Install it as the

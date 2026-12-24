@@ -5,13 +5,17 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from virtual_key_mapper.errors import CredentialError
 from virtual_key_mapper.gateways.litellm import OUTPUTS
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.repositories import repository_identity
 from virtual_key_mapper.resolve import label_config, load_config
-from virtual_key_mapper.rules import RULES_CACHE_SECONDS, Glob, Rules, RulesLoader
+from virtual_key_mapper.rules import (
+    RULES_CACHE_SECONDS, RULES_RETRY_SECONDS, SAVED_COPY_TIMEOUT_SECONDS, Glob, Rules, RulesLoader,
+)
+from virtual_key_mapper.transport import REQUEST_TIMEOUT_SECONDS
 
 LABELS = [
     {"key": "customer", "required": True, "values": [{"id": "acme", "name": "Acme"}, {"id": "other"}]},
@@ -146,6 +150,9 @@ class RulesServer:
         self.requests = []
         self.status = 200
         self.document = DOCUMENT
+        self.raw = None  # The whole answer, instead of an HTTP one.
+        self.hangs = False  # Take requests without answering them.
+        self.closed = threading.Event()
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -154,6 +161,13 @@ class RulesServer:
 
             def do_GET(self):
                 owner.requests.append((self.path, self.headers.get("Authorization"), self.headers.get("If-None-Match")))
+                if owner.hangs or owner.raw is not None:
+                    if owner.hangs:
+                        owner.closed.wait(timeout=30)
+                    else:
+                        self.wfile.write(owner.raw)
+                    self.close_connection = True
+                    return
                 if owner.status != 200:
                     self.send_response(owner.status)
                     self.send_header("Content-Length", "0")
@@ -172,6 +186,7 @@ class RulesServer:
         self.thread.start()
 
     def close(self):
+        self.closed.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
@@ -223,6 +238,69 @@ class RulesLoaderTests(unittest.TestCase):
         with self.assertRaises(CredentialError) as error:
             other()
         self.assertIn("503", str(error.exception))
+
+    def test_an_answer_that_is_not_http_counts_as_an_outage(self):
+        load = self.loader("http://localhost:1", self.server.origin + "/rules.json")
+        load()
+        for raw in (b"SSH-2.0-OpenSSH\r\n", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nnot a size\r\n"):
+            self.clock.now += RULES_CACHE_SECONDS + 1
+            self.server.raw = raw
+            with self.subTest(raw=raw):
+                rules = load()
+                self.assertEqual(rules.rules[0].labels, (("customer", "acme"),))
+                self.assertIn("last good copy", rules.notices[-1])
+                with self.assertRaises(CredentialError):
+                    self.loader("http://localhost:1", self.server.origin + "/other.json")()
+
+    def test_a_failing_server_is_asked_again_only_after_some_minutes(self):
+        load = self.loader("http://localhost:1", self.server.origin + "/rules.json")
+        load()
+        self.clock.now += RULES_CACHE_SECONDS + 1
+        self.server.status = 503
+        first = load()
+        self.server.status = 200
+        self.clock.now += RULES_RETRY_SECONDS - 1
+        self.assertEqual(load(), first, "the saved copy, with the same notice")
+        self.assertEqual(len(self.server.requests), 2)
+        self.clock.now += 1
+        self.assertEqual(load().notices, ())
+        self.assertEqual(len(self.server.requests), 3)
+        self.clock.now += RULES_CACHE_SECONDS - 1
+        self.assertEqual(load().notices, ())
+        self.assertEqual(len(self.server.requests), 3, "fresh again for an hour")
+
+    def test_a_hanging_server_holds_up_one_call_shortly(self):
+        load = self.loader("http://localhost:1", self.server.origin + "/rules.json")
+        load()
+        self.clock.now += RULES_CACHE_SECONDS + 1
+        self.server.hangs = True
+        self.assertLess(SAVED_COPY_TIMEOUT_SECONDS, REQUEST_TIMEOUT_SECONDS)
+        with patch("virtual_key_mapper.rules.SAVED_COPY_TIMEOUT_SECONDS", 0.2):
+            for _ in range(2):
+                self.assertIn("check connectivity", load().notices[-1])
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_a_missing_sign_in_is_not_remembered(self):
+        load = self.loader(self.server.origin, self.server.origin + "/rules.json")
+        load()
+        self.clock.now += RULES_CACHE_SECONDS + 1
+        with patch.object(load, "token", side_effect=CredentialError("Sign in first.")):
+            self.assertIn("Sign in first.", load().notices[-1])
+        self.assertEqual(load().notices, ())
+
+    def test_a_failure_does_not_replace_a_newer_copy(self):
+        load = self.loader("http://localhost:1", self.server.origin + "/rules.json")
+        load()
+        self.clock.now += RULES_CACHE_SECONDS + 1
+
+        def fail(*_):
+            with patch.object(load, "_fetch", return_value=(document(version="2.0", rules=[]), None)):
+                load()  # Another process gets an answer meanwhile.
+            raise CredentialError("Too late.")
+
+        with patch.object(load, "_fetch", side_effect=fail):
+            self.assertIn("Too late.", load().notices[-1])
+        self.assertEqual((load().rules, load().notices), ((), ()))
 
     def test_stale_cache_is_used_when_a_newly_published_document_is_invalid(self):
         load = self.loader("http://localhost:1", self.server.origin + "/rules.json")

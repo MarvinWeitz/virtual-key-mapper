@@ -301,7 +301,10 @@ must be valid (and listed for a `strict` label; a rule for a label whose `source
 pattern, compiled once and matched in linear time (no regular-expression backtracking). URLs are cached in `<config folder>/rules-cache/` for an hour and
 revalidated with the ETag; on a failed fetch, or when a newly published document is invalid
 (also in combination with the profile and the adapter), the last good cached copy is used, so a
-rules outage or a broken edit does not block work; without one it is an error. Patterns match the
+rules outage or a broken edit does not block work; without one it is an error. After a failed fetch
+the copy is used for 5 minutes before the server is asked again, and with a copy at hand a request
+waits at most 5 seconds for each answer, so a server that hangs does not hold up every prompt and
+folder change. A missing sign-in is not remembered. Patterns match the
 identity `repo show` prints, which is percent-decoded: `dev.azure.com/org/My Project/**`, not
 `My%20Project`. The gateway credential is sent only if the rules URL is on the gateway's own
 origin.
