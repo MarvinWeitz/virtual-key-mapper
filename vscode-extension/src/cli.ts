@@ -1,12 +1,18 @@
 // Calls the vkm CLI. Its JSON outputs are the extension's only source of credentials, endpoints and
 // label headers, so nothing here knows a gateway's paths, header names or label formats.
 import { execFile } from "node:child_process";
+import { homedir } from "node:os";
 
 export interface CliToken {
   access_token: string;
   expires_at: number | null;
   profile: string;
   user: string | null;
+}
+
+/** A token with the endpoint of the profile it was issued for. */
+export interface CliAccess extends CliToken {
+  endpoint: string;
 }
 
 export interface CliProfile {
@@ -27,6 +33,8 @@ export interface CliLabel {
 
 /** `vkm repo show --json`: `headers` may be sent only when `complete`; otherwise `message` says why not. */
 export interface CliLabels {
+  /** The profile these labels were resolved for; absent from CLIs up to 0.1.2. */
+  profile?: string;
   labels: CliLabel[];
   missing: string[];
   ignored: Array<{ key: string; value: string | null; source: string; detail: string; reason: string }>;
@@ -39,6 +47,9 @@ export interface CliLabels {
 
 /** The CLI's fixed start of the error for required labels without a value. */
 export const MISSING_PHRASE = "Required labels have no value:";
+
+/** The command the CLI names in every error that a new sign-in solves; other errors may still mention a login. */
+export const LOGIN_PHRASE = "'vkm login";
 
 /**
  * A failed CLI call; `message` is the CLI's own error text (it never contains credentials). `directory` is the
@@ -54,18 +65,24 @@ export class CliError extends Error {
 
 export type Runner = (args: string[]) => Promise<string>;
 
+/**
+ * Where the CLI starts: never in the workspace, whose files could otherwise replace it (Windows and VS Code's
+ * terminal look for a bare name in the current folder, `python -m` for a module).
+ */
+export const cliDirectory = homedir;
+
 export function runner(command: readonly string[]): Runner {
   if (!command.length) throw new CliError("Set vkm.command to the vkm CLI.", false, false);
   return (args) =>
     new Promise((resolve, reject) => {
-      execFile(command[0], [...command.slice(1), ...args], { windowsHide: true, maxBuffer: 4 << 20, timeout: 60000 },
+      execFile(command[0], [...command.slice(1), ...args], { cwd: cliDirectory(), windowsHide: true, maxBuffer: 4 << 20, timeout: 60000 },
         (error, stdout, stderr) => {
           if (!error) return resolve(stdout);
           const notFound = (error as NodeJS.ErrnoException).code === "ENOENT";
           const message = notFound
             ? `Cannot run ${command[0]}; set vkm.command to the vkm CLI.`
             : String(stderr || error.message).replace(/^Error: /, "").trim();
-          reject(new CliError(message, /\blogin\b/.test(message), message.includes(MISSING_PHRASE)));
+          reject(new CliError(message, message.includes(LOGIN_PHRASE), message.includes(MISSING_PHRASE)));
         });
     });
 }
@@ -89,6 +106,17 @@ export async function token(run: Runner, profileName: string): Promise<CliToken>
 
 export async function profile(run: Runner, profileName: string): Promise<CliProfile> {
   return parse<CliProfile>(await run(["profile", "show", ...(profileName ? [profileName] : []), "--json"]), "profile");
+}
+
+/**
+ * A token and the `api` endpoint of the profile it belongs to. Without a chosen profile the CLI's default applies,
+ * which can change at any time, so the endpoint is asked for by the name that came with the token.
+ */
+export async function access(run: Runner, profileName: string, api: string): Promise<CliAccess> {
+  const issued = await token(run, profileName);
+  const url = (await profile(run, issued.profile)).endpoints?.[api];
+  if (typeof url !== "string") throw new Error(`The gateway of profile '${issued.profile}' offers no ${api} endpoint.`);
+  return { ...issued, endpoint: url.replace(/\/+$/, "") };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

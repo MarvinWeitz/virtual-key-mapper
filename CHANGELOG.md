@@ -70,6 +70,21 @@ the date.
   `setup claude --remove` turns discovery off again unless you set it yourself.
 - [docs/network.md](docs/network.md) lists what the CLI, the extensions and the tools connect to,
   for firewall, proxy and TLS inspection rules.
+- Copilot Chat follows `vkm profile use` within 30 seconds, and the key, the gateway and the labels of
+  a request always belong to the same profile. Before, the new profile's key went to the old gateway
+  until a refresh.
+- The local sign-in extension asks once before a dev container, SSH host or WSL distribution gets a
+  gateway key. "Choose remote windows that may use this sign-in" shows and changes your answers.
+- `vkm.profile` can no longer be set by a workspace, only in your user or remote settings, so a
+  repository cannot send your prompts to another of your gateways.
+- The VS Code extensions start `vkm` in your home folder, so a file in the repository can never run in
+  its place.
+- Copilot Chat reports an answer that breaks off instead of showing it as complete, passes on images
+  in tool results (or tells the model they were left out while `vkm.imageInput` is off), and offers
+  "Sign in" only when a sign-in helps.
+- Dev containers and SSH hosts without `XDG_RUNTIME_DIR` get their sign-in also when another user has
+  taken the relay's folder in `/tmp`.
+- The Marketplace pages of both extensions show this changelog, and the link to the labels reference works.
 
 ## 0.1.2 - 2026-10-23
 

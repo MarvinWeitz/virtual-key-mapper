@@ -38,11 +38,30 @@ function text(parts: ReadonlyArray<unknown>): string {
   return parts.map((part) => (isText(part) ? part.value : "")).join("");
 }
 
-/** Convert a VS Code conversation; tool results become `tool` messages right after the assistant's tool calls. */
-export function toOpenAIMessages(messages: ReadonlyArray<InputMessage>): OpenAIMessage[] {
+const imageUrl = (part: { mimeType: string; data: Uint8Array }) => ({
+  type: "image_url" as const,
+  image_url: { url: `data:${part.mimeType};base64,${Buffer.from(part.data).toString("base64")}` },
+});
+
+/** What a tool result says in place of its images: a `tool` message can carry only text. */
+const IMAGES_FOLLOW = "[The images of this result follow in the next user message.]";
+const IMAGES_LEFT_OUT = "[This result contained images. They were left out because image input is off for this model (vkm.imageInput).]";
+
+/**
+ * Convert a VS Code conversation; tool results become `tool` messages right after the assistant's tool calls. Their
+ * images follow in a user message after the last of them, or are left out with a note without `toolImages`.
+ */
+export function toOpenAIMessages(messages: ReadonlyArray<InputMessage>, toolImages = true): OpenAIMessage[] {
   const result: OpenAIMessage[] = [];
+  let waiting: Array<{ mimeType: string; data: Uint8Array }> = [];
+  const sendWaiting = () => {
+    if (!waiting.length) return;
+    result.push({ role: "user", content: [{ type: "text", text: "Images from the tool results above:" }, ...waiting.map(imageUrl)] });
+    waiting = [];
+  };
   for (const message of messages) {
     if (message.role === Role.Assistant) {
+      sendWaiting();
       const calls = message.content.filter(isToolCall).map((part) => ({
         id: part.callId, type: "function" as const,
         function: { name: part.name, arguments: JSON.stringify(part.input ?? {}) },
@@ -52,22 +71,24 @@ export function toOpenAIMessages(messages: ReadonlyArray<InputMessage>): OpenAIM
       continue;
     }
     for (const part of message.content.filter(isToolResult)) {
-      result.push({ role: "tool", tool_call_id: part.callId, content: text(part.content) });
+      const images = part.content.filter(isImage);
+      if (toolImages) waiting.push(...images);
+      const note = images.length ? [toolImages ? IMAGES_FOLLOW : IMAGES_LEFT_OUT] : [];
+      result.push({ role: "tool", tool_call_id: part.callId, content: [text(part.content), ...note].filter(Boolean).join("\n") });
     }
     const rest = message.content.filter((part) => !isToolResult(part) && !isToolCall(part));
     if (!rest.length) continue;
+    sendWaiting();
     const images = rest.filter(isImage);
     const content: OpenAIContent = images.length
       ? [
         ...rest.filter(isText).map((part) => ({ type: "text" as const, text: part.value })),
-        ...images.map((part) => ({
-          type: "image_url" as const,
-          image_url: { url: `data:${part.mimeType};base64,${Buffer.from(part.data).toString("base64")}` },
-        })),
+        ...images.map(imageUrl),
       ]
       : text(rest);
     result.push({ role: message.role === Role.System ? "system" : "user", content });
   }
+  sendWaiting();
   return result;
 }
 
@@ -98,6 +119,8 @@ export type StreamEvent =
 /** Decode a streamed Chat Completions response (server-sent events) into text and complete tool calls. */
 export class StreamDecoder {
   private buffer = "";
+  /** True once the gateway marked the end of the answer; a stream that stops before that broke off. */
+  finished = false;
   /** Tool calls in arrival order; `current` maps a stream index to the call it now continues. */
   private readonly calls: Array<{ index: number; id: string; name: string; arguments: string }> = [];
   private readonly current = new Map<number, { index: number; id: string; name: string; arguments: string }>();
@@ -110,6 +133,7 @@ export class StreamDecoder {
     for (const line of lines) {
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
+      if (data === "[DONE]") this.finished = true;
       if (!data || data === "[DONE]") continue;
       let value: any;
       try {
@@ -134,7 +158,10 @@ export class StreamDecoder {
           entry.name ||= call.function?.name ?? "";
           entry.arguments += call.function?.arguments ?? "";
         }
-        if (choice?.finish_reason) events.push(...this.flush());
+        if (choice?.finish_reason) {
+          this.finished = true;
+          events.push(...this.flush());
+        }
       }
     }
     return events;
@@ -167,7 +194,14 @@ export const IMAGE_TOKENS = 1600;
 /** A rough token estimate (about four characters per token); the gateway's tokenizer is not available locally. */
 export function estimateTokens(value: string | InputMessage): number {
   if (typeof value === "string") return Math.ceil(value.length / 4);
-  const images = value.content.filter(isImage).length;
-  const rest = { role: value.role, content: value.content.filter((part) => !isImage(part)) };
+  let images = 0;
+  const withoutImages = (parts: ReadonlyArray<unknown>): unknown[] => parts.flatMap((part) => {
+    if (isImage(part)) {
+      images += 1;
+      return [];
+    }
+    return [isToolResult(part) ? { callId: part.callId, content: withoutImages(part.content) } : part];
+  });
+  const rest = { role: value.role, content: withoutImages(value.content) };
   return Math.ceil(JSON.stringify(toOpenAIMessages([rest])).length / 4) + images * IMAGE_TOKENS;
 }

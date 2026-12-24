@@ -64,8 +64,8 @@
         "vkm.profile": {
           "type": "string",
           "default": "",
-          "scope": "machine-overridable",
-          "description": "Profile to use; empty for the CLI's selected default."
+          "scope": "machine",
+          "description": "Profile to use on this machine; empty for the CLI's selected default. A workspace cannot set it."
         },
         "vkm.maxInputTokens": {
           "type": "number",
@@ -89,7 +89,7 @@
     "compile": "tsc -p .",
     "test": "tsc -p . && node --test \"out/test/*.test.js\"",
     "test:host": "tsc -p . && node test-host/run.js",
-    "package": "tsc -p . && vsce package --no-dependencies --out vkm.vsix"
+    "package": "tsc -p . && node -e \"require('node:fs').copyFileSync('../CHANGELOG.md', 'CHANGELOG.md')\" && vsce package --no-dependencies --out vkm.vsix"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

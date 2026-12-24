@@ -10,6 +10,9 @@ export type Answer = { ok: true; result: object } | { ok: false; error: string; 
 
 const PROFILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$/;
 
+/** The command the CLI names in every error that a new sign-in solves. */
+const LOGIN_PHRASE = "'vkm login";
+
 const notRelayed = (name: string) => new RunError(
   `Profile '${name}' is not relayed from this computer; add it to vkm.localProfiles in your local user settings.`);
 
@@ -49,6 +52,6 @@ export async function answer(request: unknown, run: Run, allowed: string[]): Pro
     };
   } catch (error) {
     const message = error instanceof RunError ? error.message : "The local vkm CLI gave an unreadable answer.";
-    return { ok: false, error: message, login: /\blogin\b/.test(message), profile };
+    return { ok: false, error: message, login: message.includes(LOGIN_PHRASE), profile };
   }
 }

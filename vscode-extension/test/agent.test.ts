@@ -32,6 +32,31 @@ test("the socket path matches the CLI's", () => {
   assert.match(agentPath({}), /vkm-.+[\\/]agent\.sock$/);
 });
 
+test("when somebody else has the name in the temp folder, the socket is in the home folder", { skip: windows }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vkm-path-"));
+  const previous = { TMPDIR: process.env.TMPDIR, HOME: process.env.HOME };
+  Object.assign(process.env, { TMPDIR: root, HOME: path.join(root, "home") });
+  try {
+    const shared = path.join(root, `vkm-${process.getuid!()}`);
+    const own = path.join(root, "home", ".cache", "vkm", "agent.sock");
+    assert.equal(agentPath({}), path.join(shared, "agent.sock"));
+    fs.symlinkSync(root, shared); // Not a folder of ours; only root could create one of another user here.
+    assert.equal(agentPath({}), own);
+    fs.unlinkSync(shared);
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, "");
+    assert.equal(agentPath({}), own, "a relay that started there is still found when the name is free again");
+    fs.mkdirSync(shared);
+    assert.equal(agentPath({}), path.join(shared, "agent.sock"));
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("only known operations and profile names are accepted", () => {
   assert.deepEqual(parseRequest('{"version":1,"operation":"token","profile":""}'), { operation: "token", profile: "" });
   for (const raw of ["nope", '{"version":2,"operation":"token","profile":""}', '{"version":1,"operation":"login","profile":""}',

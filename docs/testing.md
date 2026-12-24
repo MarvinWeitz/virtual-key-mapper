@@ -72,10 +72,13 @@ corresponding parts, and before a release:
   message (`Required labels have no value: ...`); the launch folder in multi-root workspaces resolves
   the expected labels.
 - **Claude Code on Windows without Git Bash**: after `setup claude`, a prompt is blocked.
-- **Dev container in VS Code**: with both extensions installed, opening the container creates the forwarded
+- **Dev container in VS Code**: with both extensions installed, opening the container asks once whether it
+  may use the sign-in, and not again after a reload; "Allow" creates the forwarded
   profile with the local profile's labels and outputs (central rules in a local file give a warning
   that the organisation's label definitions are missing); a second window on the same container takes
   over the relay when the first closes.
+- **Switching profiles**: 30 seconds after `vkm profile use` in a terminal, Copilot chats go to the new
+  gateway with its labels, and the model picker lists its models.
 - **SSH and WSL windows**: the same relay checks as for dev containers.
 - **Your gateway**: SSO login with the real identity provider, the label tags and the labels, sources and
   repository in the spend-log metadata, the picker's values or the `/tag/list` catalogue, renewal over a
