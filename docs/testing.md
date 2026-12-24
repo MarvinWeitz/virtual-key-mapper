@@ -19,8 +19,10 @@ breaks only macOS shows up on `main` after the merge: fix it before the next rel
 merging, run "CLI checks" by hand on the branch.
 
 GitHub sometimes cancels a macOS job because it finds no runner for it. The `retry-unstarted` workflow runs such
-jobs again, once, for `latest-agents` and for "CLI checks" outside the merge queue. If that fails too, use
-"Re-run failed jobs" later.
+jobs again, for `latest-agents` and for "CLI checks" outside the merge queue: once right after the run ends,
+and then once an hour for the newest commit on `main`, up to 30 attempts (more than a day). It re-runs a run
+only when every failed job never got a runner, so a test that really failed is not run again. After that, use
+"Re-run failed jobs" by hand.
 
 `VKM_REQUIRE` lists what a job must have (`claude`, `codex`, `opencode`, `bash`, `zsh`,
 `fish`, `pwsh`, `vault`, `devcontainer`, `relay`). Locally a missing tool skips its tests; in CI it fails.

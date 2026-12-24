@@ -1,34 +1,87 @@
 name: Retry unstarted jobs
 # GitHub sometimes finds no macOS runner and cancels the job without running a step. That turns the weekly
 # "Latest agents" run, or a "CLI checks" run on main or started by hand, red although nothing was tested
-# there. This runs such jobs once more. Runs in which every job started are left alone. Merge queue runs are
-# left alone too: the queue has already dropped the pull request, which must be queued again.
+# there, and a release needs the macOS pass on main. This runs such jobs again: once right after a run
+# ends, and then once an hour for the newest commit on main, up to MAX_ATTEMPTS attempts. GitHub cancels a
+# job after about 20 minutes without a machine, so retrying only hourly makes the attempts last more than
+# a day.
+#
+# Only runs whose failed jobs all never got a runner are re-run (the summary jobs that fail because of
+# them aside). A test that really failed is never re-run. Merge queue runs are left alone: the queue has
+# already dropped the pull request, which must be queued again. On main, only the newest commit is retried.
 on:
   workflow_run:
     workflows: [Latest agents, CLI checks]
     types: [completed]
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
 
 permissions:
   actions: write
+  contents: read
+
+concurrency:
+  group: retry-unstarted-${{ github.event.workflow_run.id || 'main' }}
 
 jobs:
   retry:
     if: >-
-      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
-      && github.event.workflow_run.event != 'merge_group'
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+          && github.event.workflow_run.event != 'merge_group')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: repos/${{ github.repository }}
+      # About 30 hours of hourly retries on main; GitHub allows 50 re-runs of a run.
+      MAX_ATTEMPTS: 30
+      # The jobs that only sum up the others: they fail when a job they need never started.
+      SUMMARY_JOBS: '["Test features", "Tested on macOS"]'
     steps:
       - name: Run the jobs that never got a runner again
         env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          EVENT_RUN: ${{ github.event.workflow_run.id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: |
-          UNSTARTED=$(gh api "$RUN/jobs?per_page=100" --jq \
-            '[.jobs[] | select(.conclusion != "success" and (.runner_id // 0) == 0 and (.steps | length) == 0) | .name] | join(", ")')
-          if [ -z "$UNSTARTED" ]; then
-            echo "Every job got a runner; the failure is real."
+          MAIN_SHA=$(gh api "$REPO/commits/$DEFAULT_BRANCH" --jq .sha)
+          if [ -n "$EVENT_RUN" ]; then
+            RUN_ID=$EVENT_RUN
           else
-            echo "::warning::No runner for $UNSTARTED. Running the failed jobs again."
+            # The newest "CLI checks" run for the newest commit on main.
+            RUN_ID=$(gh api "$REPO/actions/workflows/ci.yml/runs?head_sha=$MAIN_SHA&per_page=1" --jq '.workflow_runs[0].id // empty')
+            if [ -z "$RUN_ID" ]; then
+              echo "No CI run for $MAIN_SHA yet."
+              exit 0
+            fi
+          fi
+          RUN="$REPO/actions/runs/$RUN_ID"
+          read -r STATUS CONCLUSION ATTEMPT EVENT BRANCH SHA < <(gh api "$RUN" \
+            --jq '[.status, (.conclusion // "none"), (.run_attempt | tostring), .event, .head_branch, .head_sha] | join(" ")')
+          echo "Run $RUN_ID: $STATUS, $CONCLUSION, attempt $ATTEMPT ($EVENT on $BRANCH at $SHA)"
+          if [ "$STATUS" != completed ] || [ "$CONCLUSION" != failure ] || [ "$EVENT" = merge_group ]; then
+            echo "Nothing to retry."
+            exit 0
+          fi
+          if [ "$EVENT" = push ] && [ "$BRANCH" = "$DEFAULT_BRANCH" ] && [ "$SHA" != "$MAIN_SHA" ]; then
+            echo "$SHA is no longer the newest commit on $DEFAULT_BRANCH; its run is left alone."
+            exit 0
+          fi
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::warning::Run $RUN_ID has had $ATTEMPT attempts; not retrying it again. Use \"Re-run failed jobs\" by hand."
+            exit 0
+          fi
+          JOBS=$(gh api "$RUN/jobs?filter=latest&per_page=100")
+          FAILED=$(jq -r --argjson summary "$SUMMARY_JOBS" '.jobs[]
+            | select(.conclusion != "success" and .conclusion != "skipped" and (.name | IN($summary[]) | not))' <<< "$JOBS")
+          UNSTARTED=$(jq -rs '[.[] | select((.runner_id // 0) == 0 and (.steps | length) == 0) | .name] | join(", ")' <<< "$FAILED")
+          REAL=$(jq -rs '[.[] | select((.runner_id // 0) != 0 or (.steps | length) != 0) | .name] | join(", ")' <<< "$FAILED")
+          if [ -n "$REAL" ]; then
+            echo "::warning::These jobs ran and failed: $REAL. Nothing is re-run."
+          elif [ -z "$UNSTARTED" ]; then
+            echo "Only summary jobs failed; nothing to retry."
+          else
+            echo "::warning::No runner for $UNSTARTED. Running the failed jobs again (attempt $((ATTEMPT + 1)) of $MAX_ATTEMPTS)."
             gh api -X POST "$RUN/rerun-failed-jobs"
           fi
