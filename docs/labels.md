@@ -40,7 +40,9 @@ fit without changing the shape:
   or `&` (LiteLLM tag routing directives).
 - **Keys** map to `VKM_LABEL_<KEY>` (uppercase, `-` as `_`). Two keys that map to the same name are
   a conflict, also across the central document and the profile.
-- **Limits**: at most 16 labels in total (central and profile together).
+- **Limits**: at most 16 labels in total (central and profile together). When both together have
+  more, optional profile labels are dropped with a notice, the last ones first. Required ones are
+  never dropped: if they do not fit, requests are blocked until you remove some.
 
 ### Where definitions live
 
@@ -93,8 +95,12 @@ project = "webshop"
 Only a `[labels]` table with string values; at most 4096 bytes. The nearest file wins as a whole
 (a nearer file without `project` does not fall through to a parent's file). The search stops below
 the home folder. `repo bind --shared --label` merges the given keys into the `.vkm` at the
-repository root (or the folder outside Git) and rewrites the file; the home folder and its parents
-are refused.
+repository root (or the folder outside Git) and rewrites the file; a different value for a key the
+file has needs `--replace`, and the home folder and its parents are refused.
+
+Outside the home folder the search goes up to the root of the drive. On macOS and Linux it skips a
+`.vkm` that another user could have planted: one above the repository, in a folder anyone can write
+to such as `/tmp`, that belongs neither to you nor to root. `repo show` lists it as ignored.
 
 ### Personal bindings (`repositories.json`, version 2)
 
@@ -197,8 +203,9 @@ pass; substituted text is never scanned again.
   `${project}`, and `${customer}` next to `${project}` (a project value could then produce a tag
   that reads as a customer).
 - Each result must be 1-512 printable ASCII characters without `,`, not starting with `!` or `&`.
-  LiteLLM also refuses results that start with `User-Agent: ` (its automatic tags) or are `default`
-  (its routing tag). Duplicates are removed.
+  LiteLLM also refuses results that start with `User-Agent: ` (its automatic tags), `litellm:` or
+  `LITELLM_AI_TOOL:` (LiteLLM removes them from requests) or are `default` (its routing tag). A label
+  named `litellm` therefore needs its own format, such as `proxy:${litellm}`. Duplicates are removed.
 
 ### Checks
 

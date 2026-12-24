@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -194,10 +195,11 @@ def atomic_write_json(path: Path, value: dict) -> None:
 
 def atomic_write_text(
     path: Path, value: str, *, newline: str | None = None, permissions: int | None = None,
-    follow_symlinks: bool = False,
+    follow_symlinks: bool = False, shared: bool = False,
 ) -> None:
     """Replace text atomically under the caller's lock; optionally preserve line endings and file permissions.
 
+    The file is readable only by the user, unless ``shared`` gives it the usual permissions of a new file.
     ``follow_symlinks`` replaces a symlink's target instead of the link (dotfile managers). Only for files
     the user owns, such as tool configuration; never for files inside a repository, which may link anywhere.
     """
@@ -205,8 +207,9 @@ def atomic_write_text(
         path = Path(os.path.realpath(path))
     filename = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False
+        with (
+            open(path.parent / f"{path.name}.{uuid.uuid4().hex}.tmp", "x", encoding="utf-8", newline=newline) if shared
+            else tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False)
         ) as output:
             filename = output.name
             output.write(value)

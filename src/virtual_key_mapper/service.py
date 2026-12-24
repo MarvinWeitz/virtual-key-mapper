@@ -300,7 +300,7 @@ class Service:
     ) -> Binding:
         """Save checked label values as a personal binding, or with ``shared`` in the .vkm file at the checkout root."""
         if shared:
-            path = write_label_file(checkout.root if checkout is not None else directory, labels)
+            path = write_label_file(checkout.root if checkout is not None else directory, labels, replace=replace)
             resolved = self.resolve(directory, checkout)
             for key in labels:
                 label = resolved.get(key)

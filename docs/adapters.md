@@ -44,7 +44,7 @@ OUTPUTS = (
 - A `list` default must satisfy the format rules for any set of keys (all entries that start with a
   placeholder start with the same one) and let every required label reach the output.
 - `reserved(result)` refuses results the gateway gives another meaning to (LiteLLM: `User-Agent: `
-  tags and its routing tag `default`); such a result blocks the request.
+  and `litellm:` tags and its routing tag `default`); such a result blocks the request.
 - `catalogue` may use `config.inversions(output_name, key)`, the `(prefix, suffix)` pairs of entries
   `PREFIX${KEY}SUFFIX`, to read values back from what the gateway stored (LiteLLM: `/tag/list`).
 

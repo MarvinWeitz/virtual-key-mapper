@@ -239,7 +239,8 @@ label optional.
 3. `local`: the personal binding in `repositories.json` (version 2) for the checkout's `origin`,
    then `upstream`, per key;
 4. `file`: the nearest `.vkm` file, searching upward and stopping below the home directory; the
-   nearest file wins as a whole;
+   nearest file wins as a whole. A file above the checkout that another user could have planted
+   (in a world-writable folder, not owned by you or root) is skipped and listed as ignored;
 5. `rules`: the profile's central rules, each rule tried against `origin`, then `upstream`; each
    key from the first matching rule that sets it.
 
@@ -329,7 +330,7 @@ placeholders (`$$` is a literal `$`, anything else with `$` is an error) and sub
 left-to-right pass, so a value is never read as a format. An entry using an optional label
 without a value is dropped; a list with no entries left omits its header. Results must be valid
 tags (printable ASCII without `,`, not starting with `!` or `&`, at most 512 characters, not
-LiteLLM's `User-Agent: ` or `default` tags) and every header at most 4096 bytes; otherwise
+LiteLLM's `User-Agent: `, `litellm:`, `LITELLM_AI_TOOL:` or `default` tags) and every header at most 4096 bytes; otherwise
 nothing is sent. Look-alikes are refused: two placeholders may not be adjacent; if an entry
 starts with a placeholder, all entries must start with the same one; and entries that start with
 literal text whose texts before the first placeholder are equal, or one a prefix of the other,

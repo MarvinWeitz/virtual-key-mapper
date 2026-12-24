@@ -168,6 +168,9 @@ the whole team:
 - for the team, as a `.vkm` file at the repository root that they commit:
   `vkm repo bind --shared --label customer=acme`
 
+Changing a value that is already set needs `--replace`. Ask the user first: with `--shared` it changes
+the value for the whole team.
+
 `vkm labels values KEY` shows the values a label offers. Without `--label`, `vkm repo bind` asks in
 the terminal, so prefer passing the values. Run `vkm repo show` again to confirm.
 

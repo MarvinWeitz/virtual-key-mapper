@@ -62,6 +62,18 @@ the date.
   `--label` values or the folder; it is refused while a required label has no value. Only model
   requests are forwarded, a changed default profile applies at once with its own key, and an answer
   that the gateway breaks off does not look finished.
+  `--label` values or the folder; it is refused while a required label has no value.
+- When you choose a label value in the terminal and the values are numbers, such as customer IDs, you
+  type the value itself. Before, typing `1` could pick the first entry of the list instead of the
+  value `1`.
+- `vkm repo bind --shared` changes a value that the `.vkm` file already has only with `--replace`, as
+  a personal binding does.
+- `.vkm` files are readable for other accounts that use the same checkout, such as a dev container's.
+- On macOS and Linux, another user's `.vkm` in a folder anyone can write to, such as `/tmp`, no longer
+  labels your repositories.
+- A label that LiteLLM would silently remove, such as one named `litellm`, is refused with a message.
+- More than 16 labels in the central rules and your profile together no longer block every request:
+  optional profile labels that do not fit are left out, with a notice.
 - `vkm ui` opens a setup page in your browser: add your gateway, sign in, connect Claude Code,
   Codex and OpenCode with a model from the list, and assign the labels of your repositories without
   the command line. It runs on your computer only, until you stop it, and the link it opens works
