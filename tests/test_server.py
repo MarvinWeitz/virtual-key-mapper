@@ -246,6 +246,15 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, status)
         self.auth.logout.assert_not_called()
 
+    def test_a_refused_request_gets_its_answer_although_its_body_is_not_read(self):
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=10) as connection:
+            size = 20 * 1024 * 1024
+            connection.sendall(
+                f"POST /api/logout HTTP/1.1\r\nHost: 127.0.0.1:{self.server.port}\r\nContent-Length: {size}\r\n\r\n".encode()
+            )
+            connection.sendall(b" " * size)
+            self.assertIn(b" 401 ", connection.recv(65536).splitlines()[0])
+
     def test_the_page_is_served_without_the_token_but_only_to_its_own_host(self):
         for path, kind in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css")):
             with self.subTest(path=path), DIRECT.open(self.server.url + path, timeout=10) as response:

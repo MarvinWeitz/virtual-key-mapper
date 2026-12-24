@@ -41,6 +41,7 @@ CODE_SECONDS = 120  # How long the link that vkm ui opens can be used.
 _MAX_QUERY = 8192
 _MAX_BODY = 65536
 _MAX_FOLDERS = 500
+_LINGER_SECONDS = 2
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/app.css": ("app.css", "text/css")}
 _POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
@@ -321,6 +322,22 @@ class Server(ThreadingHTTPServer):
 
     def origins(self) -> tuple[str, ...]:
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")
+
+    def shutdown_request(self, request) -> None:
+        """Close a connection once the client has read its answer.
+
+        Closing while a refused body is still arriving resets the connection, and the client loses the answer.
+        """
+        deadline = time.monotonic() + _LINGER_SECONDS
+        try:
+            request.shutdown(socket.SHUT_WR)
+            while (left := deadline - time.monotonic()) > 0:
+                request.settimeout(left)
+                if not request.recv(65536):
+                    break
+        except OSError:
+            pass  # The client went away, or did not finish in time.
+        super().shutdown_request(request)
 
 
 class Handler(BaseHTTPRequestHandler):
