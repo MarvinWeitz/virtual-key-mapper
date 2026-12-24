@@ -226,13 +226,19 @@ class ConfigTests(unittest.TestCase):
 
     def test_reserved_results_are_never_sent(self):
         labels = config([CUSTOMER], tags=["${customer}"])
-        for value in ("default", "User-Agent: claude-cli", "user-agent: x"):
+        for value in ("default", "User-Agent: claude-cli", "user-agent: x", "litellm:x", "LITELLM_AI_TOOL:x"):
             with self.subTest(value=value), self.assertRaises(CredentialError):
                 labels.headers(attribution(customer=value))
         self.assertEqual(labels.headers(attribution(customer="Default"))[TAGS], "Default")
         for tags in (["default", "c:${customer}"], ["User-Agent: x", "c:${customer}"]):
             with self.subTest(tags=tags), self.assertRaises(CredentialError):
                 config([CUSTOMER], tags=tags)
+
+    def test_a_label_the_gateway_would_drop_is_refused_before_any_value_is_set(self):
+        with self.assertRaisesRegex(CredentialError, "rename the label or change the format"):
+            config([CUSTOMER, {"key": "litellm"}])  # Its default tag litellm:VALUE is one LiteLLM removes.
+        renamed = config([CUSTOMER, {"key": "litellm"}], tags=["customer:${customer}", "proxy:${litellm}"])
+        self.assertEqual(renamed.headers(attribution(customer="acme", litellm="eu"))[TAGS], "customer:acme,proxy:eu")
 
     def test_a_required_label_must_reach_an_output(self):
         for tags in (["${project}"], ["${customer}:${project}"], ["static"]):
@@ -264,10 +270,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual([item.origin for item in labels.definitions], ["rules", "rules", "profile"])
         self.assertEqual(len(labels.notices), 2)
         self.assertIn("'customer' is ignored", labels.notices[0])
-        with self.assertRaises(CredentialError):
+
+    def test_optional_profile_labels_beyond_the_limit_are_dropped_but_required_ones_never(self):
+        ten = central(*({"key": f"c{index}"} for index in range(10)))
+        labels = LabelConfig.build(
+            OUTPUTS, central_labels=ten,
+            profile_labels=personal(*({"key": f"p{index}"} for index in range(7)), {"key": "last", "required": True}),
+        )
+        self.assertEqual(labels.keys, (*(f"c{index}" for index in range(10)), *(f"p{index}" for index in range(5)), "last"))
+        self.assertEqual([notice.split("'")[1] for notice in labels.notices], ["p6", "p5"])
+        with self.assertRaisesRegex(CredentialError, "at most 16"):
             LabelConfig.build(
-                OUTPUTS, central_labels=central(*({"key": f"c{index}"} for index in range(10))),
-                profile_labels=personal(*({"key": f"p{index}"} for index in range(7))),
+                OUTPUTS, central_labels=ten, profile_labels=personal(*({"key": f"p{index}", "required": True} for index in range(7))),
             )
 
     def test_a_profile_output_using_a_dropped_profile_label_is_dropped_too(self):

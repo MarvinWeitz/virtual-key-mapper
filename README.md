@@ -44,7 +44,7 @@ More gateways and sign-in methods are adapters ([docs/adapters.md](docs/adapters
 | --- | --- | --- | --- | --- |
 | Claude Code CLI | `vkm setup claude` | per repository, checked before each prompt | ✅ | the prompt is blocked |
 | Claude Code for VS Code | `vkm setup claude` + `"claudeCode.disableLoginPrompt": true` | per repository, checked before each prompt | ✅ | the prompt is blocked |
-| Codex CLI | `vkm setup codex` + the shell hook | of the folder where Codex starts | ✅ | no key is sent; the gateway refuses |
+| Codex CLI (0.161 or newer) | `vkm setup codex` + the shell hook | of the folder where Codex starts, or of `-C DIR` | ✅ | no key is sent; the gateway refuses |
 | OpenCode v1 | `vkm setup opencode` | per request, of the folder OpenCode runs in | ✅ | the request is blocked |
 | OpenCode v2 | `vkm run opencode` (`setup` refuses v2) | fixed at launch | ❌ key from launch time; restart when it expires | as for `vkm run` |
 | GitHub Copilot Chat in VS Code | the Virtual Key Mapper extension | per workspace folder, shown in the status bar | ✅ | blocked, with an "Assign labels" button that runs `vkm repo bind` |
@@ -91,6 +91,8 @@ uv tool install virtual-key-mapper      # or: pipx install virtual-key-mapper
 ```
 
 Update later with `uv tool upgrade virtual-key-mapper` (or `pipx upgrade virtual-key-mapper`).
+`vkm ui`, `vkm serve`, `vkm models` and `vkm profile remove` need version 0.2.0 or newer
+(`vkm --version`); while PyPI has an older one, use a checkout for them.
 From a checkout instead:
 
 ```bash
@@ -133,7 +135,7 @@ long pause or a change of team membership.
 The gateway must be served at its host root with LiteLLM's `PROXY_BASE_URL` set to that URL
 (see [Gateway requirements](docs/architecture.md#11-gateway-requirements)).
 `vkm profile remove NAME` signs out of a profile and deletes it; tools set up with it then get no
-more keys.
+more keys. To remove everything, see [Uninstall](#-uninstall).
 
 ### Let your coding agent set it up
 
@@ -205,7 +207,8 @@ For each defined key, the first source with a value wins:
    parent's). Inside your home folder the search stops below home, so a file in home or above
    it never applies (`repo bind --shared` refuses to write one there); for folders outside home,
    such as `/workspaces` in a dev container or another drive on Windows, it goes up to the root
-   of the drive;
+   of the drive, but skips another user's file in a folder anyone can write to, such as `/tmp`.
+   Changing a value the file already has needs `--replace`;
 5. a central rule (below).
 
 `--label KEY=` on the command line, `""` in a `.vkm` and `null` in a rule mean "no value here,
@@ -236,7 +239,8 @@ the first matching rule that sets it, so a catch-all below can still supply anot
 `**` spans path segments, `*`/`?` stay within one. Write the repository as `repo show` prints it
 (lowercase, `%20` decoded to a space). `outputs` are grouped by gateway type, so one document
 can serve profiles on different gateways. A URL is cached for an hour; if a fetch fails or a
-newly published document is invalid, the last good copy is used.
+newly published document is invalid, the last good copy is used. After a failed fetch vkm asks the
+server again 5 minutes later.
 
 ### Required labels
 
@@ -291,19 +295,26 @@ vkm setup claude [--model ALIAS] [--replace] [--remove]
 ```
 
 Writes `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`): an `apiKeyHelper` that runs
-`vkm token`, the gateway address, gateway model discovery and a prompt hook. `/model` (also in the
+`vkm token`, the gateway address, gateway model discovery and two hooks. `/model` (also in the
 VS Code extension) then lists the models your gateway offers you; `--model` only picks the one new
-sessions start on. Before each prompt the hook
-resolves the labels, writes the resulting headers to the repository's `.claude/settings.local.json`
-(excluded from Git) and asks you once to send the prompt again; prompts are blocked while a
-required label has no value.
+sessions start on.
+
+When a session starts, vkm resolves the labels and writes the resulting headers to the repository's
+`.claude/settings.local.json` (excluded from Git), next to the other `ANTHROPIC_CUSTOM_HEADERS` of your
+settings. Before each prompt it checks them again. When they changed during the session, it asks you
+once to send the prompt again. Prompts are blocked while a required label has no value, and when the
+check fails or takes too long. On Windows the check needs Git Bash, which comes with Git for Windows.
+
+When a repository's own Claude settings send requests to another address or provider, vkm gives
+Claude Code no key there and blocks the prompt. `vkm run claude` uses your gateway anyway.
+
 For the VS Code extension also set `"claudeCode.disableLoginPrompt": true` in your VS Code
 user settings. `--remove` undoes exactly what setup wrote.
 
 ### Codex CLI
 
 ```bash
-vkm setup codex [--model ALIAS] [--remove]
+vkm setup codex [--model ALIAS] [--replace] [--remove]
 eval "$(vkm shell-init bash)"     # add to ~/.bashrc; also zsh, fish, pwsh
 ```
 
@@ -317,10 +328,19 @@ Command line) or its snippet into your VS Code user settings. Check in a new ter
 Codex cannot list the gateway's models itself; `vkm models list` prints the aliases to pass to
 `--model`.
 
-Codex reads the label headers from environment variables that the shell hook sets per directory.
-Without them, or while a required label has no value, Codex gets no credential and the gateway refuses the request. The hook also makes
-`codex` start with `--no-daemon`: Codex's shared background daemon would keep the variables of the
-terminal that started it. If one is running from before, stop it once: `codex app-server daemon stop`.
+Codex reads the label headers from environment variables that the shell hook sets per directory and
+again each time you start `codex`. Without them, while a required label has no value, or when they are
+not the labels of the folder Codex starts in, Codex gets no credential and the gateway refuses the
+request. With `codex -C DIR` the labels are those of `DIR`. A running Codex keeps the labels it started
+with, also when it moves to another repository: start it again there, or after you change them. The
+hook works in your terminal, not inside scripts; start Codex there with `vkm run codex`.
+
+If Codex already uses another model provider, `setup` stops; `--replace` replaces it, and `--remove`
+puts it back.
+
+The hook also makes `codex` start with `--no-daemon`: Codex's shared background daemon would keep the
+variables of the terminal that started it. If one is running from before, stop it once:
+`codex app-server daemon stop`.
 
 ### OpenCode
 
@@ -349,6 +369,7 @@ vkm serve [--port PORT] [--directory FOLDER]
 ```
 
 `vkm ui` runs the same server and opens the setup page in your browser (`--no-browser` prints its address).
+The link it opens works once, within two minutes; run `vkm ui` again for a new one.
 
 Serves the same JSON documents as the commands on `127.0.0.1` until you stop it with Ctrl+C:
 `/api/token`, `/api/repository` (the labels and request headers of a folder, `repo show --json`),
@@ -389,10 +410,14 @@ key with your current gateway key and adds the labels:
 1. labels the request sends itself, as `X-Vkm-Label: customer=acme, project=webshop`;
 2. otherwise the `--label` values given at start;
 3. otherwise the labels of the folder in the request's `X-Vkm-Directory` header, or of the folder the
-   proxy started in. They are checked on every request, so a new `repo bind` applies at once.
+   proxy started in. They are checked on every request, so a new `repo bind` or `vkm profile use`
+   applies at once; changed label rules apply within 30 seconds.
 
-A request is refused while a required label has no value. The proxy runs until you stop it; start it
-again after changing profiles. Requests from websites are refused.
+A request is refused while a required label has no value. Only model requests are forwarded: chat
+completions, completions, responses, embeddings, images, audio, moderations and the model list, or
+Anthropic messages and the model list. Everything else the gateway offers, such as managing keys, is
+refused. If the gateway breaks off an answer, the tool gets an incomplete answer, not one that looks
+finished. The proxy runs until you stop it. Requests from websites are refused.
 
 ### GitHub Copilot Chat (VS Code)
 
@@ -426,7 +451,8 @@ long-lived is stored inside it.
    `uv tool install --python 3.12 virtual-key-mapper`, and install `cbs-consulting.vkm` into the
    container (VS Code offers "Install in Dev Container"; or list it under
    `customizations.vscode.extensions` in `devcontainer.json`). Reload the window.
-3. The extension creates a container profile that uses your local sign-in
+3. VS Code asks once whether this container, SSH host or WSL distribution may use your sign-in.
+   After "Allow", the extension creates a container profile that uses it
    (`vkm profile list` shows `forwarded`), with your local profile's own label definitions and
    output overrides and its central rules URL. Do not run `login` in the container.
 
@@ -443,6 +469,22 @@ bindings made inside a container live in the container.
 | Sign-in (access and refresh token) | the OS credential vault only; never in files |
 | Claude / Codex / OpenCode configuration | each tool's own user configuration, changed only by `setup` |
 
+## 🧹 Uninstall
+
+1. Undo the tool setups, each only if you used it; this also works after the profile is gone:
+   `vkm setup claude --remove`, `vkm setup codex --remove`, `vkm setup opencode --remove`. Remove
+   `claudeCode.disableLoginPrompt` from your VS Code user settings.
+2. Remove the `vkm shell-init` line from your shell profile or terminal settings, and uninstall the
+   VS Code extensions.
+3. `vkm profile remove NAME` for each profile in `vkm profile list`. It revokes the sign-in and
+   deletes it from the vault.
+4. `uv tool uninstall virtual-key-mapper` (or `pipx uninstall virtual-key-mapper`), then delete the
+   configuration folder named above.
+
+Repositories you used Claude Code in keep the label headers in `.claude/settings.local.json`
+(`ANTHROPIC_CUSTOM_HEADERS`); delete that entry if Claude Code should no longer send them. A
+committed `.vkm` file does nothing without vkm.
+
 ## 🌐 Network access
 
 Outbound HTTPS to the gateway (sign-in, renewal and every model request), plus the central rules
@@ -455,7 +497,7 @@ supported gateway, the headers a proxy must pass, certificates and installation 
 
 `profile add|list|show|use|update|remove`, `login`, `status`, `token [--json]`, `logout`,
 `repo show|bind|unbind|list`, `labels list|values`, `models list [--json]`, `setup claude|codex|opencode`, `run`,
-`shell-init`, `serve`, `ui`, and `claude guard` (the hook). `vkm COMMAND --help` explains each.
+`shell-init`, `serve`, `ui`, and `claude prepare`, `claude guard` and `codex start` (for the hooks). `vkm COMMAND --help` explains each.
 
 ## 📌 Releases
 
@@ -467,11 +509,16 @@ supported gateway, the headers a proxy must pass, certificates and installation 
 
 All three share one version. Releases are made by the "Release" workflow in the Actions tab, which
 
-1. runs the Python and extension tests on the commit to release and builds everything,
+1. accepts only a commit on `main` on which CI passed (the **Test features** check),
 2. requires a `## VERSION - DATE` entry in [`CHANGELOG.md`](CHANGELOG.md),
-3. waits for a maintainer to approve the `release` environment,
-4. publishes the package to PyPI (trusted publishing: no token in the repository) and the
+3. runs the unit tests again and builds the package and the extensions in jobs without publishing
+   rights,
+4. waits for a maintainer to approve the `release` environment,
+5. publishes the package to PyPI (trusted publishing: no token in the repository) and the
    GitHub release `vVERSION` with the changelog entry as notes and the built files attached.
+
+Allow only `main` to deploy to the `release` environment (Settings → Environments), so that a
+changed copy of the workflow on another branch cannot publish.
 
 The extensions are then uploaded to the Visual Studio Marketplace by hand, so no store token is
 stored anywhere: download `vkm.vsix` and `vkm-host.vsix` from the release, open

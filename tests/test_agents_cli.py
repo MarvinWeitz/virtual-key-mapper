@@ -23,6 +23,7 @@ from virtual_key_mapper.integrations.opencode import _opencode_command, _opencod
 from virtual_key_mapper.profiles import Profile, ProfileStore
 from virtual_key_mapper.registry import INTEGRATIONS, gateway_for
 from virtual_key_mapper.storage import NativeKeyring
+from isolation import TOOL_CONFIGURATION, isolate_tool_configuration
 from test_sessions import MemoryStore, make_session
 
 
@@ -77,16 +78,24 @@ def launch(agent, profile, token, args, model=None, labels=None):
 
 class AgentTests(unittest.TestCase):
     def setUp(self):
+        isolate_tool_configuration(self)
+        self.configuration = {name: os.environ[name] for name in TOOL_CONFIGURATION}  # For tests that clear the rest.
         self.profile = Profile("a", "https://example.com", {"team_id": "team-a"}, labels=LABELS)
 
     def test_claude_gets_a_renewing_helper_instead_of_a_token(self):
         inherited = {"ANTHROPIC_API_KEY": "old", "ANTHROPIC_AUTH_TOKEN": "old", "CLAUDE_CODE_USE_BEDROCK": "1"}
-        with patch.dict(os.environ, inherited, clear=True):
+        with patch.dict(os.environ, {**inherited, **self.configuration}, clear=True):
             args, env = agent_command("claude", self.profile, "secret", ["--resume"], "alias")
             self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "old")
         self.assertEqual((args[:2], args[3:]), (["claude", "--settings"], ["--resume"]))
         settings = claude_settings(args)
-        self.assertEqual(settings["env"], {"ANTHROPIC_BASE_URL": self.profile.gateway, "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"})
+        # The empty values win over a credential or provider in the repository's own settings.
+        cleared = {name: value for name, value in settings["env"].items() if value == ""}
+        self.assertLessEqual(set(inherited) | {"CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_MANTLE"}, set(cleared))
+        self.assertEqual(settings["env"], {
+            "ANTHROPIC_BASE_URL": self.profile.gateway, "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", **cleared,
+        })
+        self.assertEqual(env["VKM_LAUNCH_PROFILE"], "a")
         self.assertEqual(settings["model"], "alias")
         self.assertTrue(settings["apiKeyHelper"].endswith(shell_command(["--home", str(HOME), "token", "--profile", "a"])))
         for name in inherited:
@@ -110,7 +119,8 @@ class AgentTests(unittest.TestCase):
         resolved = explicit({"customer": "acme"}, source="file")
         mixed = Attribution((Label("customer", "acme", "explicit", "--label"), Label("project", None, "explicit", "--label")))
         for agent in ("claude", "codex", "opencode"):
-            with self.subTest(agent=agent), patch.dict(os.environ, {LAUNCH_VARIABLE: '{"customer":"stale"}'}, clear=True):
+            with self.subTest(agent=agent), \
+                    patch.dict(os.environ, {LAUNCH_VARIABLE: '{"customer":"stale"}', **self.configuration}, clear=True):
                 context, _ = _arguments(self.profile, "secret", None)
                 _, env = INTEGRATIONS[agent].command(context, resolved, [], "alias")
                 self.assertNotIn(LAUNCH_VARIABLE, env)  # A resolved value is not a launch choice; the stale one goes.
@@ -123,7 +133,8 @@ class AgentTests(unittest.TestCase):
     def test_label_headers_are_isolated_for_every_adapter(self):
         a, b = {"customer": "acme", "project": "web"}, {"customer": "globex"}
         for agent in ("claude", "codex", "opencode"):
-            with self.subTest(agent=agent), patch.dict(os.environ, {LAUNCH_VARIABLE: "parent"}, clear=True):
+            with self.subTest(agent=agent), \
+                    patch.dict(os.environ, {LAUNCH_VARIABLE: "parent", **self.configuration}, clear=True):
                 args_a, env_a = agent_command(agent, self.profile, "same-secret", [], "alias", a)
                 args_b, env_b = agent_command(agent, self.profile, "same-secret", [], "alias", b)
                 self.assertEqual(json.loads(env_a[LAUNCH_VARIABLE]), a)
@@ -163,6 +174,21 @@ class AgentTests(unittest.TestCase):
             claude_settings(args)["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-Trace: trace\nx-litellm-tags: customer:acme",
         )
 
+    def test_claude_keeps_the_headers_of_the_user_settings(self):
+        # --settings outranks them, and they outrank the environment.
+        settings = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
+        settings.parent.mkdir()
+        user = "X-Team: core\nx-api-key: other\nx-litellm-tags: customer:old"
+        settings.write_text(json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": user}}), encoding="utf-8")
+        profile = Profile(
+            "a", "https://example.com", {"team_id": "team-a"}, labels=LABELS, outputs={"metadata": OutputOverride(None, False)},
+        )
+        with patch.dict(os.environ, {"ANTHROPIC_CUSTOM_HEADERS": "X-Trace: trace"}):
+            args, _ = agent_command("claude", profile, "secret", [], labels={"customer": "acme"})
+        self.assertEqual(
+            claude_settings(args)["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-Team: core\nx-litellm-tags: customer:acme",
+        )
+
     def test_codex_unsets_inherited_header_variables_for_omitted_headers(self):
         profile = Profile(
             "a", "https://example.com", {"team_id": "team-a"}, labels=LABELS, outputs={"metadata": OutputOverride(None, False)},
@@ -183,7 +209,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(env[provider["env_http_headers"]["x-litellm-tags"]], "customer:acme")
         self.assertEqual(set(provider["env_http_headers"]), {"x-litellm-tags", "x-litellm-spend-logs-metadata", "x-litellm-customer-org-alias"})
         self.assertNotIn("env_key", provider)
-        self.assertEqual(provider["auth"]["timeout_ms"], 30000)
+        self.assertEqual(provider["auth"]["timeout_ms"], 130000)
 
     def test_header_environment_lists_every_header_and_the_readiness_flag(self):
         context, _ = _arguments(self.profile, "", None)
@@ -292,7 +318,7 @@ class AgentTests(unittest.TestCase):
             _opencode_command([], 3)
 
     def test_launch_opencode_v2_uses_child_only_private_configuration(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value="opencode"), \
+        with patch("virtual_key_mapper.integrations.opencode.find_program", return_value="opencode"), \
                 patch("virtual_key_mapper.integrations.common.subprocess.run") as run:
             run.side_effect = [
                 subprocess.CompletedProcess([], 0, "opencode v2.0.22\n", ""),
@@ -309,7 +335,7 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("secret", " ".join(child_call.args[0]))
 
     def test_launch_opencode_v1_keeps_original_execution_mode(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value="opencode"), \
+        with patch("virtual_key_mapper.integrations.opencode.find_program", return_value="opencode"), \
                 patch("virtual_key_mapper.integrations.common.subprocess.run") as run:
             run.side_effect = [
                 subprocess.CompletedProcess([], 0, "1.2.3\n", ""),
@@ -329,20 +355,21 @@ class AgentTests(unittest.TestCase):
             agent_command("opencode", self.profile, "secret", [])
 
     def test_launch_preserves_child_exit_status(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value="claude"), \
+        with patch("virtual_key_mapper.integrations.common.find_program", return_value="claude"), \
                 patch("virtual_key_mapper.integrations.common.subprocess.run") as run:
             run.return_value.returncode = 7
             self.assertEqual(launch("claude", self.profile, "secret", [], None), 7)
             self.assertFalse(run.call_args.kwargs["check"])
 
     def test_missing_agent_has_actionable_error(self):
-        with patch("virtual_key_mapper.integrations.common.shutil.which", return_value=None):
+        with patch("virtual_key_mapper.integrations.common.find_program", return_value=None):
             with self.assertRaises(CredentialError):
                 launch("codex", self.profile, "secret", [], None)
 
 
 class CliTests(unittest.TestCase):
     def setUp(self):
+        isolate_tool_configuration(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
@@ -374,6 +401,16 @@ class CliTests(unittest.TestCase):
         self.assertIn("Removed profile 'a'", self.stdout.getvalue())
         self.assertIn("no default profile", self.stderr.getvalue())
         self.assertIn("Unknown profile", self.stderr.getvalue())
+
+    def test_profile_list_names_an_invalid_profile_and_shows_the_others(self):
+        store = ProfileStore(self.home)
+        store.add(Profile("a", "https://example.com", {"team_id": "a"}))
+        data = json.loads(store.path.read_text(encoding="utf-8"))
+        data["profiles"]["b"] = {}
+        store.path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.call("profile", "list"), 0)
+        self.assertIn("* a\t", self.stdout.getvalue())
+        self.assertIn("vkm profile remove b", self.stderr.getvalue())
 
     def test_token_command_has_exact_stdout(self):
         store = ProfileStore(self.home)
@@ -469,6 +506,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(launched.call_args.args[2].values, {"customer": "acme"})
 
     def test_keyring_refuses_plaintext_backend(self):
-        with patch("virtual_key_mapper.storage.keyring.get_keyring", return_value=object()):
+        with patch("keyring.get_keyring", return_value=object()):
             with self.assertRaises(CredentialError):
                 NativeKeyring()

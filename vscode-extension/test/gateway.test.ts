@@ -21,6 +21,11 @@ before(async () => {
           .end(JSON.stringify({ data: [{ id: "b" }, { id: "a" }, { id: "a" }, { name: "no-id" }] }));
       } else if (request.url === "/v1/redirect/chat/completions") {
         response.writeHead(302, { Location: "/elsewhere" }).end();
+      } else if (request.url?.startsWith("/v1/broken/")) {
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.write('data: {"choices":[{"delta":{"content":"Hal"}}]}\n\n');
+        response.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"rm","arguments":"{}"}}]}}]}\n\n');
+        setTimeout(() => (request.url!.includes("/cut/") ? response.destroy() : response.end()), 100);
       } else {
         response.writeHead(200, { "Content-Type": "text/event-stream" });
         response.write('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n');
@@ -59,4 +64,23 @@ test("errors and redirects are not followed or hidden", async () => {
     (error: unknown) => error instanceof GatewayError && error.status === 401 && /expired/.test(error.message),
   );
   await assert.rejects(streamChat(`${endpoint}/redirect`, "good", {}, { model: "a", messages: [] }, () => undefined));
+});
+
+test("an answer that breaks off is an error, and its unfinished tool call is not reported", async () => {
+  for (const kind of ["ended", "cut"]) {
+    const events: StreamEvent[] = [];
+    await assert.rejects(
+      streamChat(`${endpoint}/broken/${kind}`, "good", {}, { model: "a", messages: [] }, (event) => events.push(event)),
+      /broke off before it was complete/, kind,
+    );
+    assert.deepEqual(events, [{ kind: "text", text: "Hal" }], kind);
+  }
+});
+
+test("a cancelled answer is not reported as broken off", async () => {
+  const controller = new AbortController();
+  await assert.rejects(
+    streamChat(endpoint, "good", {}, { model: "a", messages: [] }, () => controller.abort(), controller.signal),
+    (error: Error) => error.name === "AbortError",
+  );
 });

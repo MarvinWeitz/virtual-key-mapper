@@ -93,6 +93,22 @@ class ForwardedTests(unittest.TestCase):
         )
         self.assertTrue(forwarded.agent_path({}).endswith("agent.sock"))
 
+    @unittest.skipUnless(hasattr(os, "getuid"), "Unix sockets only")
+    def test_socket_location_when_somebody_else_has_the_temp_folder(self):
+        root = Path(tempfile.mkdtemp(prefix="vkm-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        shared, own = root / f"vkm-{os.getuid()}", root / "home" / ".cache" / "vkm" / "agent.sock"
+        with patch.object(tempfile, "tempdir", str(root)), patch.dict(os.environ, {"HOME": str(root / "home")}):
+            self.assertEqual(forwarded.agent_path({}), str(shared / "agent.sock"))
+            shared.symlink_to(root)  # Not a folder of ours; only root could create one of another user here.
+            self.assertEqual(forwarded.agent_path({}), str(own))
+            shared.unlink()
+            own.parent.mkdir(parents=True)
+            own.touch()
+            self.assertEqual(forwarded.agent_path({}), str(own))  # A relay that started there is still found.
+            shared.mkdir()
+            self.assertEqual(forwarded.agent_path({}), str(shared / "agent.sock"))
+
     @unittest.skipUnless(hasattr(socket, "AF_UNIX") and hasattr(os, "getuid"), "Unix sockets only")
     def test_a_socket_others_could_have_placed_is_refused(self):
         directory = tempfile.mkdtemp(prefix="vkm-")

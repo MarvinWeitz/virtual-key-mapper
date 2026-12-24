@@ -54,6 +54,7 @@ for both; the tools and extensions only consume its outputs.
 | `rules.py` | The central rules document (version 2), its matching and cache |
 | `resolve.py` | Per-key resolution, `.vkm` files, loading the configuration, the `repo show --json` document |
 | `repositories.py` | Git identity normalization, `find_checkout`, personal label bindings (`repositories.json`) |
+| `programs.py` | Finds `git`, `ssh` and the tools on `PATH`, never in the current folder |
 | `auth/litellm_oauth.py`, `auth/litellm_sso.py` | LiteLLM native SSO client; session renewal and locking |
 | `auth/forwarded.py` | Credentials relayed from the local machine (Dev Containers) |
 | `gateways/litellm.py` | LiteLLM endpoints, the `tags`, `metadata` and `customer` outputs, the `/tag/list` catalogue |
@@ -109,13 +110,20 @@ Tools and extensions never see header names or URL paths. They read three JSON c
 | Command | Output |
 | --- | --- |
 | `token --json` | `{"access_token", "expires_at" (number or null), "profile", "user"}` |
-| `repo show --json --directory D [--launch]` | `{"labels": [{"key", "value", "name", "source", "detail", "required", "description"}], "missing", "ignored", "repository", "complete", "headers": {...}, "message", "notices"}`; exit 0 also while labels are missing (`headers` is then empty) or cannot be resolved (`complete: false`, the error as `message`); exit 1 only when the configuration cannot be loaded |
+| `repo show --json --directory D [--launch]` | `{"profile", "labels": [{"key", "value", "name", "source", "detail", "required", "description"}], "missing", "ignored", "repository", "complete", "headers": {...}, "message", "notices"}`; exit 0 also while labels are missing (`headers` is then empty) or cannot be resolved (`complete: false`, the error as `message`); exit 1 only when the configuration cannot be loaded |
 | `profile show [NAME] --json` | `{"name", "gateway": {"type", "url"}, "auth": {...}, "rules", "endpoints": {api: url}}` plus the profile's own `labels` and `outputs` |
+
+A tool that uses the default profile must not mix two answers: after `vkm profile use` they can
+belong to different profiles. `token --json` and `repo show --json` therefore name theirs in `profile`.
+An error that a new sign-in solves names the command (`'vkm login`); the extensions offer
+"Sign in" on that text only.
 
 `vkm serve` returns the same documents over HTTP (`/api/token`, `/api/repository`, `/api/profiles`
 with `{"default", "profiles": [...]}`, and the `--json` outputs of `status`, `labels list`, `labels values`
 and `models list`), wrapped as `{"result", "messages"}`. Changes are `POST` requests with a JSON object body
-that call the same service operations as the commands (profile add, update, use and remove, login, logout, setup, bind, unbind). The same rule holds: add fields, never rename or
+that call the same service operations as the commands (profile add, update, use and remove, login, logout, setup, bind, unbind).
+`POST /api/session` is for the setup page only: it exchanges the one-time code in the link that `vkm ui` opens
+for the token, so the token is never among the browser's arguments, which other users of the computer can see. The same rule holds: add fields, never rename or
 remove one without updating every consumer.
 
 ## 4. Signing in: LiteLLM native SSO
@@ -171,12 +179,18 @@ a supported vault the command fails (containers use the relay instead, section 6
   refresh token and set a retry time: 30 s, doubling to 15 minutes, never later than one
   attempt before the token becomes unusable. Concurrent callers therefore share one failed
   attempt instead of each blocking on the network.
+- An answer that carries a new refresh token but is otherwise unusable (such as one without an
+  expiry) is a temporary failure too. The new refresh token replaces the stored one, because the
+  gateway no longer accepts the old one.
 - Other client errors (e.g. `invalid_target` after a base-URL change, or an ingress 403/404)
   are retried the same way and reported as a gateway configuration problem, with the
   gateway's OAuth `error` and sanitized `error_description`.
 - A refused refresh grant (`invalid_grant` or `invalid_client`) stops renewal but keeps
   releasing the current access token until 60 s before expiry; `status` reports `re-login-required` and the CLI prints a warning
   on stderr. A renewal that changes user or team blocks the session at once.
+- One call can take 100 s: the 60 s wait and two gateway requests of 20 s. Whoever starts
+  `token` waits longer than that: Codex and the extension 130 s, the host extension 110 s,
+  the relay 120 s (`tests/test_time_limits.py`).
 - A token with 60 s or less left is never handed out; validity is measured after any slow
   network attempt.
 
@@ -231,7 +245,8 @@ label optional.
 3. `local`: the personal binding in `repositories.json` (version 2) for the checkout's `origin`,
    then `upstream`, per key;
 4. `file`: the nearest `.vkm` file, searching upward and stopping below the home directory; the
-   nearest file wins as a whole;
+   nearest file wins as a whole. A file above the checkout that another user could have planted
+   (in a world-writable folder, not owned by you or root) is skipped and listed as ignored;
 5. `rules`: the profile's central rules, each rule tried against `origin`, then `upstream`; each
    key from the first matching rule that sets it.
 
@@ -247,7 +262,9 @@ extension recognise. With no labels defined at all, requests carry only the repo
 `--label` values only). The resolver never reads it: only the Claude guard and the OpenCode
 plugin (through `repo show --launch`) treat it as explicit, so a session started with `run --label`
 keeps its labels without the marker becoming a way to set labels for everything. A malformed
-marker counts as absent.
+marker counts as absent. `run claude` also passes its profile in `VKM_LAUNCH_PROFILE`: the hook of
+`setup claude` names the profile it was set up with, and the guard checks the launched one instead
+while the session uses that profile's gateway.
 
 Repository identity (`repositories.repository_identity`) normalizes Git remotes so HTTPS and
 SSH forms of one repository match: credentials, ports and `.git` removed, host and path
@@ -284,7 +301,10 @@ must be valid (and listed for a `strict` label; a rule for a label whose `source
 pattern, compiled once and matched in linear time (no regular-expression backtracking). URLs are cached in `<config folder>/rules-cache/` for an hour and
 revalidated with the ETag; on a failed fetch, or when a newly published document is invalid
 (also in combination with the profile and the adapter), the last good cached copy is used, so a
-rules outage or a broken edit does not block work; without one it is an error. Patterns match the
+rules outage or a broken edit does not block work; without one it is an error. After a failed fetch
+the copy is used for 5 minutes before the server is asked again, and with a copy at hand a request
+waits at most 5 seconds for each answer, so a server that hangs does not hold up every prompt and
+folder change. A missing sign-in is not remembered. Patterns match the
 identity `repo show` prints, which is percent-decoded: `dev.azure.com/org/My Project/**`, not
 `My%20Project`. The gateway credential is sent only if the rules URL is on the gateway's own
 origin.
@@ -322,7 +342,7 @@ placeholders (`$$` is a literal `$`, anything else with `$` is an error) and sub
 left-to-right pass, so a value is never read as a format. An entry using an optional label
 without a value is dropped; a list with no entries left omits its header. Results must be valid
 tags (printable ASCII without `,`, not starting with `!` or `&`, at most 512 characters, not
-LiteLLM's `User-Agent: ` or `default` tags) and every header at most 4096 bytes; otherwise
+LiteLLM's `User-Agent: `, `litellm:`, `LITELLM_AI_TOOL:` or `default` tags) and every header at most 4096 bytes; otherwise
 nothing is sent. Look-alikes are refused: two placeholders may not be adjacent; if an entry
 starts with a placeholder, all entries must start with the same one; and entries that start with
 literal text whose texts before the first placeholder are equal, or one a prefix of the other,
@@ -394,7 +414,8 @@ sequenceDiagram
 ### Protocol and its safety properties
 
 - **Socket path:** `$VKM_AGENT`, else `$XDG_RUNTIME_DIR/vkm/agent.sock`,
-  else `/tmp/vkm-<uid>/agent.sock`. The extension also sets
+  else `/tmp/vkm-<uid>/agent.sock`, or `~/.cache/vkm/agent.sock` when somebody else has
+  already created `/tmp/vkm-<uid>`. The extension also sets
   `VKM_AGENT` for integrated terminals; tools started elsewhere (the Claude
   extension, Codex) find the same default path.
 - **Privacy:** the extension creates the directory with mode 0700 and refuses to listen if it
@@ -413,6 +434,12 @@ sequenceDiagram
   when a request names none), or, when that is empty, only for the local default profile. A
   container process or a workspace setting cannot reach other local profiles. A failed
   request names its profile, so "Sign in" signs in to exactly that one.
+- **Which remotes:** the companion asks once before a dev container, SSH host or WSL distribution
+  gets anything, because a dev container is defined by the repository that is opened. It
+  recognises the remote by the authority of the window's folders and remembers "Allow" in its own
+  storage on the local machine (`src/consent.ts`); a refusal counts until the window is reloaded.
+  This is a question to the user, not a sandbox: VS Code itself trusts the extensions of a
+  remote it is connected to.
 - **Several windows on one container:** only one serves the socket; others see it answering
   (`Busy`) and retry every 30 s, taking over when the serving window closes. A stale socket
   of ours from a crashed window is replaced; anything else at the path is refused, never
@@ -443,7 +470,10 @@ and VS Code hides machine-scoped user values in remote windows. That hides it fr
 companion too, even though the companion runs locally, so the companion has its own
 `vkm.localCommand` with `application` scope, which is always read from the local
 user settings. Inside the container the main extension uses `vkm` from `PATH`
-unless a Remote setting says otherwise.
+unless a Remote setting says otherwise. `vkm.profile` is `machine`-scoped too, so a repository's
+workspace settings cannot send prompts to another of the user's gateways. Both extensions
+start the CLI in the home folder: a bare `vkm` or `python -m virtual_key_mapper` started in the
+workspace could run a file of the repository instead.
 
 ## 7. Tools
 
@@ -453,21 +483,34 @@ Claude Code reads `~/.claude/settings.json`, project `.claude/settings.json` and
 `.claude/settings.local.json`, reloads them live, and is shared by the CLI and the official
 VS Code extension. `setup claude` writes into the user settings:
 
-- `apiKeyHelper`: `<python> -I -m virtual_key_mapper --home <folder> token --profile P`.
-  Claude runs it on its cache interval (5 minutes) and after a 401, so long sessions renew.
+- `apiKeyHelper`: `<python> -E -P -m virtual_key_mapper --home <folder> token --profile P
+  --require-claude-gateway`. `-E -P` keeps the `PYTHON*` variables and the project folder out of the
+  helper; packages installed with `pip install --user` still load. Claude runs it on its cache
+  interval (5 minutes) and after a 401, so long sessions renew. The option refuses the token where
+  the folder's settings send requests elsewhere (see below).
   `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` would take precedence, so setup warns about them.
 - `env.ANTHROPIC_BASE_URL`: the gateway's Anthropic endpoint; optionally `model`.
 - `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`: at each start Claude asks the gateway's
   `/v1/models` with the helper's token and adds the models the key may use to `/model`. A value
   the user set (such as `0`) is kept; `vkm run claude` sets it too unless the environment does.
-- A `UserPromptSubmit` hook: `vkm claude guard --profile P`.
+- A `SessionStart` hook (when a session starts, resumes or forks): `vkm claude prepare --profile P`,
+  with `timeout: 10`.
+- A `UserPromptSubmit` hook: `vkm claude guard --profile P || exit 2`, with `timeout: 30` and
+  `onFailure: "block"`.
 
 Claude has no way to compute request headers per request; the only source is
-`ANTHROPIC_CUSTOM_HEADERS` in settings. The guard therefore manages a local settings file:
+`ANTHROPIC_CUSTOM_HEADERS` in settings. The two hooks therefore manage a local settings file. At
+session start `claude prepare` writes the folder's headers to it and, when they changed, waits 2
+seconds, because Claude Code loads a changed file about a second later and holds the first prompt
+until the hook is done. It writes nothing when labels are missing, for a session started with
+`run claude --label`, and where requests do not go to the gateway. It prints nothing and never fails:
+the guard then checks every prompt and explains what is wrong.
 
 ```mermaid
 flowchart TD
-    A[Prompt submitted] --> B[Resolve the labels,<br/>the launch marker's as explicit]
+    A[Prompt submitted] --> G{Session uses<br/>the gateway?}
+    G -- "no, the folder's settings<br/>name another address" --> Z[Block: name the file]
+    G -- yes --> B[Resolve the labels,<br/>the launch marker's as explicit]
     B --> C{Required labels<br/>without a value?}
     C -- yes --> X[Remove our headers from the local file;<br/>block: how to set the labels]
     C -- no --> D{Session's headers equal<br/>the computed ones?}
@@ -477,7 +520,9 @@ flowchart TD
 ```
 
 Why block once: a settings file created during a prompt is only used from the next request,
-so the first request would otherwise go out without its labels. Why `settings.local.json` and not the
+so the first request would otherwise go out without its labels. With `claude prepare` this happens only
+when the labels change during a session, or when Claude Code loads the file too late (2.1.292 does so
+in the terminal). Why `settings.local.json` and not the
 shared `settings.json`: it is personal and excluded from Git, so no billing tag is committed
 into a client's repository by accident. Claude reads it at the Git root, except on Windows
 and outside Git, where it uses the session's starting directory; the guard writes where
@@ -490,14 +535,50 @@ session in the folder reads (`run claude` gives its child the headers directly);
 the session's headers with the computed ones. Stale headers are the reason for the comparison: Claude keeps `ANTHROPIC_CUSTOM_HEADERS` in its environment after the local file stops
 setting it, so stale headers must not let a folder with missing labels through.
 
+Claude Code does not merge `ANTHROPIC_CUSTOM_HEADERS`: the local file hides the value of the shared and
+the user settings. vkm therefore repeats the headers Claude Code would use without the local file
+(those of the shared settings, else the user's), except its own and credentials. A header the local
+file already sets stays, so a value that later changes in the user settings has to be changed or
+deleted there too. Headers that are only set in the shell are not written to the file and stay hidden.
+`run claude` passes the user settings' headers, else the shell's.
+
+In a linked worktree Claude Code also reads the local file of the main checkout, and prefers it. When
+that file sets other headers, the guard blocks and names it; `run claude` works there.
+
 On Windows Claude Code runs hooks through Git Bash. The helper and hook commands therefore
 quote every argument in double quotes with forward slashes (valid in both cmd and bash) and
 refuse paths with characters either shell would expand. This was found by the live test with
-the real Claude binary: unquoted backslashes made the hook fail, and a failing hook does not
-block the prompt.
+the real Claude binary: unquoted backslashes made the hook fail. Without Git Bash Claude Code uses
+PowerShell, which cannot run the quoted command, so every prompt is blocked.
 
-`run claude` passes the same settings with `--settings` (which outranks the files) and removes
-inherited static credentials from the child environment.
+**A check that fails blocks.** Claude Code lets the prompt through when a hook fails, cannot start or
+takes longer than its time limit; only exit status 2 or a printed decision blocks. Three things
+close that gap:
+
+- The guard blocks by itself after 25 seconds, before Claude Code's limit of 30.
+- `|| exit 2` blocks when the command cannot start or crashes, for example when the Python that
+  vkm was installed with is gone. This works in every Claude Code version.
+- `onFailure: "block"` (Claude Code 2.1.295) also covers the time limit itself. Older versions
+  ignore it.
+
+**The key stays with the gateway.** A repository's `.claude/settings.json` outranks the user's
+settings. It can set another `ANTHROPIC_BASE_URL`, or switch to a provider such as Bedrock
+(`CLAUDE_CODE_USE_BEDROCK`) with its own address, and Claude Code then sends the helper's token
+there. The guard alone cannot prevent that, because the model list at startup uses the token before
+any prompt. So both check it:
+
+- The key helper gives no token when the settings of the folder Claude started in choose another
+  address or provider. Claude Code does not pass those values to the helper, so it reads the files:
+  `.claude/settings.json` in that folder, and `.claude/settings.local.json` there, at the Git root and
+  at the main checkout's root of a linked worktree.
+- The guard blocks the prompt when the session's own environment shows another address, or a
+  provider that the folder's settings switched on. A provider the user switched on themselves is their
+  choice. Claude Desktop always uses Anthropic's own address and never asks for the token, so the
+  guard lets that pass unless the folder's settings chose it.
+
+`run claude` passes the same settings with `--settings`, which outranks the files, and removes
+inherited static credentials from the child environment. Empty values for the providers and static
+credentials undo what the repository's settings set, so a launched session always uses the gateway.
 
 ### Codex
 
@@ -517,8 +598,8 @@ env_http_headers = { "x-litellm-tags" = "VKM_HEADER_X_LITELLM_TAGS", "x-litellm-
 
 [model_providers.vkm.auth]
 command = "/path/to/python"
-args = ["-I", "-m", "virtual_key_mapper", "--home", "...", "token", "--profile", "work", "--require-attribution-env"]
-timeout_ms = 30000
+args = ["-E", "-P", "-m", "virtual_key_mapper", "--home", "...", "token", "--profile", "work", "--require-attribution-env"]
+timeout_ms = 130000
 refresh_interval_ms = 240000
 ```
 
@@ -527,20 +608,37 @@ The header values come from environment variables set per directory by
 variable per header (unset when the output is omitted) and `VKM_ATTRIBUTION=1` when the
 folder's labels are complete. The hook unsets `VKM_ATTRIBUTION` before it runs `vkm`, and when
 the labels cannot be resolved for any reason (also a profile that cannot be loaded) `vkm` prints
-statements unsetting it and every `VKM_HEADER_*` variable, so a folder never keeps another's. `setup` registers every header the adapter can send, so later
-changes to the definitions or formats need no new setup; Codex omits a header whose variable is
-unset. The token command refuses without `VKM_ATTRIBUTION` (`--require-attribution-env`).
-Tested with the real Codex: Codex then sends the request without any credential; the gateway
-rejects it, so nothing without labels is billed, but the prompt reaches the gateway. A
-gateway-side policy requiring the labels is the real backstop. The token never goes into Codex's environment, because Codex passes `*TOKEN*`
-variables to the shell commands its agent runs.
+statements unsetting it and every `VKM_HEADER_*` variable, so a folder never keeps another's. The
+hook runs when the directory changes. Labels also change without that (`repo bind`, an edited
+`.vkm`, a `git pull`), so the hook also defines a `codex` function that sets the variables again
+before each start. `codex -C DIR` works in another folder than the one it starts in, so for `-C` and
+`--cd` the function runs `vkm codex start` instead: it finds the folder and starts Codex with that
+folder's labels, for this process only. `run codex -- -C DIR` uses them too. `setup` registers every
+header the adapter can send, so later changes to the definitions or formats need no new setup; Codex
+omits a header whose variable is unset.
 
-Interactive Codex (0.161+) normally runs sessions in a shared background daemon
+The token command (`--require-attribution-env`) refuses without `VKM_ATTRIBUTION`, and also when the
+variables are not the ones for the current labels of its working directory. Codex runs it in the
+folder Codex was started in, so a script that changes the folder and starts Codex without the hook
+gets no credential with the first folder's labels. The labels of a `vkm run --label` launch
+(`VKM_LAUNCH_LABELS`) count as current. With `-C`, Codex still runs the command in the folder it was
+started in, so the launch records both folders in `VKM_WORKING_DIRECTORY`; the record counts only
+for a Codex started in that same folder, not for one that is started elsewhere inside the session.
+
+Tested with the real Codex: after a refusal it sends the request without any credential; the
+gateway rejects it, so nothing without labels is billed, but the prompt reaches the gateway. A
+gateway-side policy requiring the labels is the real backstop. A running session keeps the
+variables it started with. After the labels change it gets no new credential: Codex 0.161 then
+stops at its next refresh, but 0.180 keeps using the credential it has until that expires.
+The token never goes into Codex's environment, because Codex passes `*TOKEN*` variables to the
+shell commands its agent runs.
+
+Interactive Codex normally runs sessions in a shared background daemon
 (`codex app-server`) that keeps the environment of the terminal that started it, and runs
 the token command there. Tested with the real Codex: a daemon started without the variables
 sends requests without credential or labels; one started in another repository's terminal
-sends that repository's labels. So the `shell-init` hook also defines a `codex` function that
-adds `--no-daemon`, `run codex` passes it, and `setup` writes `features.daemon_auto_start = false`.
+sends that repository's labels. So the hook's `codex` function adds `--no-daemon`,
+`run codex` passes it, and `setup` writes `features.daemon_auto_start = false`.
 A daemon started explicitly (`codex app-server daemon start`) or by an IDE extension still serves
 whatever connects to it; stop it with `codex app-server daemon stop`.
 
@@ -567,9 +665,12 @@ The extension registers a `LanguageModelChatProvider` (stable since VS Code 1.10
 `vkm`. Copilot Chat lists these models in ask, edit and agent mode (tool calling
 is declared), subject to the organization's "Bring Your Own Language Model Key" policy.
 
-- **Endpoint:** `profile show --json` → `endpoints["openai-chat"]`; models from
+- **Endpoint:** `profile show NAME --json` → `endpoints["openai-chat"]`, for the profile the token
+  names and fetched together with it, so a token never goes to another profile's gateway; models from
   `<endpoint>/models`; requests stream `<endpoint>/chat/completions` with tools, tool results,
-  `tool_choice` and (opt-in) images. Redirects are refused.
+  `tool_choice` and (opt-in) images. Images in tool results follow in a user message, because a
+  `tool` message carries only text; without `vkm.imageInput` a note takes their place. Redirects are
+  refused. An answer that ends without `finish_reason` or `[DONE]` is reported as broken off.
 - **Credential:** `token --json`, cached until 60 s before expiry and at most 4 minutes; one
   retry with a fresh token after a 401 if nothing was streamed yet. The CLI returns the same
   token until it is due for renewal, so a 401 that survives the retry offers "Sign in".
@@ -577,7 +678,8 @@ is declared), subject to the organization's "Bring Your Own Language Model Key" 
   editor's folder; else the folder chosen in the status bar; else, if all folders have equal
   label values, that one (its headers, so the spend-log metadata names the first folder's
   repository); otherwise requests fail and the status bar asks for a choice. Headers are sent
-  only when the answer is `complete`. Answers are cached 30 s so a `repo bind` takes effect
+  only when the answer is `complete` and for the same profile as the token; otherwise both are
+  asked for again. Answers are cached 30 s so a `repo bind` takes effect
   quickly. The status bar shows the values of all labels with a value, in order (catalogue names
   where known), joined by ` · `, missing required labels in warning style, and `no labels` when
   none are defined; its tooltip lists each label with description and source.
@@ -610,9 +712,12 @@ for one-off launches and overrides.
 - Credentials exist only in the OS vault (locally) and as short-lived access tokens in the
   processes that use them. No credential is written to a file, a command line or a log.
 - The gateway is trusted configuration; repository content cannot redirect credentials:
-  endpoints are pinned to the gateway origin, the OpenCode plugin checks the base URL, Codex
-  forbids providers in project configuration, and rules URLs only get the credential on the
-  gateway's own origin.
+  endpoints are pinned to the gateway origin, the OpenCode plugin checks the base URL, the Claude
+  key helper and guard check the address the folder's settings choose, Codex forbids providers in
+  project configuration, and rules URLs only get the credential on the gateway's own origin.
+- Repository content cannot run as a program: `git`, `ssh` and the tools start by their full path
+  from `PATH` (`programs.find_program`). By a bare name, Windows would first look in the current
+  folder, and the shell hook runs in every folder you enter.
 - Labels are client-side attribution. They can be omitted or chosen freely by anyone with a
   valid sign-in (`strict` only stops mistakes); enforcing allowed values needs a gateway-side
   policy (for LiteLLM an `async_pre_call_hook` validating the tags against the user's or team's

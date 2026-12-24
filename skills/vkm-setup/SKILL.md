@@ -49,9 +49,13 @@ If `vkm` is missing, install it (Python 3.11 or newer):
 uv tool install virtual-key-mapper
 ```
 
-or `pipx install virtual-key-mapper`. Upgrade an old version with `uv tool upgrade virtual-key-mapper`
-(or `pipx upgrade virtual-key-mapper`) when a command below is missing from `vkm --help`. Where a
-company PC blocks the `vkm` launcher, use `python -m virtual_key_mapper` with the same arguments.
+or `pipx install virtual-key-mapper`. Where a company PC blocks the `vkm` launcher, use
+`python -m virtual_key_mapper` with the same arguments.
+
+This skill needs vkm 0.2.0 or newer. Upgrade an older one with `uv tool upgrade virtual-key-mapper`
+(or `pipx upgrade virtual-key-mapper`). If the version stays older, 0.2.0 is not on PyPI yet: tell
+the user. Steps 2 to 7 still work, except that there is no `vkm models list` (ask the user for the
+model alias), no `vkm ui`, no local proxy (`vkm serve`) and no `vkm profile remove`.
 
 ## 2. Find the state
 
@@ -61,12 +65,14 @@ vkm status
 ```
 
 - No profile: go to step 3.
-- `"state": "logged-out"` or an expired sign-in: go to step 4.
-- `"state": "ready"`: skip to step 5 or 6, whatever the user asked for.
+- `"state": "logged-out"` or `"re-login-required"`: go to step 4.
+- `"state": "ready"` or `"expired"`: skip to step 5 or 6, whatever the user asked for. An expired
+  sign-in renews itself on the next use; don't ask the user to sign in again.
 
 In a dev container, SSH or WSL window, the sign-in comes from the user's own computer through the
-VS Code extensions (`vkm profile list` shows `forwarded`). Don't run `vkm login` there. Follow the
-README section "Dev Containers, SSH and WSL".
+VS Code extensions (`vkm profile list` shows `forwarded`). Don't run `vkm login` there. VS Code
+asks the user once to allow the window; only they can answer. Follow the README section
+"Dev Containers, SSH and WSL".
 
 ## 3. Add a profile
 
@@ -146,7 +152,9 @@ The proxy takes each request's labels from, in this order:
 2. the `--label KEY=VALUE` values given at start;
 3. the folder in the request's `X-Vkm-Directory` header, or else the folder the proxy started in.
 
-A request is refused while a required label has no value.
+A request is refused while a required label has no value. Only model requests are forwarded; a 404
+that lists the allowed paths usually means that the tool's base URL is wrong, for example with a
+version such as `v1` added at the end.
 
 ## 6. Assign the labels of a repository
 
@@ -165,6 +173,9 @@ the whole team:
 - for the team, as a `.vkm` file at the repository root that they commit:
   `vkm repo bind --shared --label customer=acme`
 
+Changing a value that is already set needs `--replace`. Ask the user first: with `--shared` it changes
+the value for the whole team.
+
 `vkm labels values KEY` shows the values a label offers. Without `--label`, `vkm repo bind` asks in
 the terminal, so prefer passing the values. Run `vkm repo show` again to confirm.
 
@@ -172,8 +183,8 @@ the terminal, so prefer passing the values. Run `vkm repo show` again to confirm
 
 - `vkm status` shows `"state": "ready"`.
 - `vkm repo show` exits with 0 in the repositories the user works in.
-- The user sends one prompt with each connected tool. Claude Code asks once to send the first
-  prompt in a repository again; that is expected.
+- The user sends one prompt with each connected tool. When a label changes during a Claude Code
+  session, Claude Code asks once to send the prompt again; that is expected.
 
 ## When something fails
 
@@ -182,6 +193,8 @@ the terminal, so prefer passing the values. Run `vkm repo show` again to confirm
 | `Required labels have no value:` | Step 6 in that repository. The message names the keys. |
 | `Select a configured profile with --profile or 'profile use'.` | `vkm profile list`, then `vkm profile use NAME`, or step 3. |
 | `setup` refuses to replace a credential setup | Show the message; `--replace` only with the user's agreement. |
-| The gateway refuses requests after a long pause | `vkm status`; if not ready, the user runs `vkm login` again. |
-| Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). |
+| The gateway refuses requests after a long pause | `vkm status`; on `logged-out` or `re-login-required`, the user runs `vkm login` again. |
+| Claude Code is blocked with `ANTHROPIC_BASE_URL in … sends Claude Code to …` | The repository's own Claude settings name another server. Tell the user; `vkm run claude` uses the gateway there. Don't change the repository's settings without asking. |
+| Codex gets no credential | The shell hook is missing or the terminal is older than the hook (step 5). In a script, start Codex with `vkm run codex`. |
+| Codex still sends the old labels | Codex keeps the labels it started with; start it again. |
 | A command is unknown | Upgrade vkm (step 1). |

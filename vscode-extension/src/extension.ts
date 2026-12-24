@@ -3,9 +3,9 @@ import * as vscode from "vscode";
 import { AGENT_VARIABLE, agentPath, Busy, serve, stillServing, type AgentRequest } from "./agent";
 import { choose, escapeIcons, LabelCache, summary, tooltip, type Choice } from "./labels";
 import * as cli from "./cli";
-import { TokenCache } from "./credentials";
+import { AccessCache } from "./credentials";
 import { GatewayError } from "./gateway";
-import { Provider, VENDOR, type Services } from "./provider";
+import { CHAT_API, Provider, VENDOR, type Services } from "./provider";
 
 const CHOSEN_FOLDER = "vkm.chosenFolder";
 const LOGIN_TERMINAL = "vkm login";
@@ -113,7 +113,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const terminal = (name: string, args: string[]) => {
     const [executable, ...prefix] = command();
-    vscode.window.createTerminal({ name, shellPath: executable, shellArgs: [...prefix, ...args] }).show();
+    vscode.window.createTerminal({ name, shellPath: executable, shellArgs: [...prefix, ...args], cwd: cli.cliDirectory() }).show();
   };
 
   const warn = (warning: boolean) =>
@@ -156,8 +156,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const run = cli.runner(command());
     const name = profileName();
     return {
-      run, profileName: name,
-      tokens: new TokenCache(() => cli.token(run, name)),
+      access: new AccessCache(() => cli.access(run, name, CHAT_API)),
       labels: new LabelCache((folder) => cli.labels(run, name, folder)),
       chosenFolder: () => context.workspaceState.get<string>(CHOSEN_FOLDER),
       onChoice: showChoice,

@@ -40,15 +40,32 @@ def settings(values: dict) -> dict:
     return dict(values)
 
 
+def _taken(directory: Path) -> bool:
+    """True when ``directory`` exists but is not a folder of ours: another user can create one in the shared temp folder."""
+    if not hasattr(os, "getuid"):
+        return False
+    try:
+        info = os.lstat(directory)
+    except OSError:
+        return False
+    return not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+
+
 def agent_path(environ: Mapping[str, str] | None = None) -> str:
-    """Where the VS Code extension listens; the same default is computed by the extension."""
+    """Where the VS Code extension listens; the extension computes the same default (agentPath() in agent.ts).
+
+    In the temp folder, or in the home folder when somebody else has the name there, also while a relay
+    that started then is still using it.
+    """
     environ = os.environ if environ is None else environ
     if environ.get(AGENT_VARIABLE):
         return environ[AGENT_VARIABLE]
     if environ.get("XDG_RUNTIME_DIR"):
         return str(Path(environ["XDG_RUNTIME_DIR"]) / "vkm" / "agent.sock")
     user = os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user")
-    return str(Path(tempfile.gettempdir()) / f"vkm-{user}" / "agent.sock")
+    shared = Path(tempfile.gettempdir()) / f"vkm-{user}"
+    own = Path.home() / ".cache" / "vkm" / "agent.sock"
+    return str(own if _taken(shared) or (not shared.exists() and own.exists()) else shared / "agent.sock")
 
 
 def _check_owner(path: str) -> None:

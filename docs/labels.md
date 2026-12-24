@@ -40,7 +40,9 @@ fit without changing the shape:
   or `&` (LiteLLM tag routing directives).
 - **Keys** map to `VKM_LABEL_<KEY>` (uppercase, `-` as `_`). Two keys that map to the same name are
   a conflict, also across the central document and the profile.
-- **Limits**: at most 16 labels in total (central and profile together).
+- **Limits**: at most 16 labels in total (central and profile together). When both together have
+  more, optional profile labels are dropped with a notice, the last ones first. Required ones are
+  never dropped: if they do not fit, requests are blocked until you remove some.
 
 ### Where definitions live
 
@@ -93,8 +95,12 @@ project = "webshop"
 Only a `[labels]` table with string values; at most 4096 bytes. The nearest file wins as a whole
 (a nearer file without `project` does not fall through to a parent's file). The search stops below
 the home folder. `repo bind --shared --label` merges the given keys into the `.vkm` at the
-repository root (or the folder outside Git) and rewrites the file; the home folder and its parents
-are refused.
+repository root (or the folder outside Git) and rewrites the file; a different value for a key the
+file has needs `--replace`, and the home folder and its parents are refused.
+
+Outside the home folder the search goes up to the root of the drive. On macOS and Linux it skips a
+`.vkm` that another user could have planted: one above the repository, in a folder anyone can write
+to such as `/tmp`, that belongs neither to you nor to root. `repo show` lists it as ignored.
 
 ### Personal bindings (`repositories.json`, version 2)
 
@@ -223,8 +229,9 @@ pass; substituted text is never scanned again.
   `${project}`, and `${customer}` next to `${project}` (a project value could then produce a tag
   that reads as a customer).
 - Each result must be 1-512 printable ASCII characters without `,`, not starting with `!` or `&`.
-  LiteLLM also refuses results that start with `User-Agent: ` (its automatic tags) or are `default`
-  (its routing tag). Duplicates are removed.
+  LiteLLM also refuses results that start with `User-Agent: ` (its automatic tags), `litellm:` or
+  `LITELLM_AI_TOOL:` (LiteLLM removes them from requests) or are `default` (its routing tag). A label
+  named `litellm` therefore needs its own format, such as `proxy:${litellm}`. Duplicates are removed.
 
 ### Checks
 
@@ -257,9 +264,9 @@ dropped and a notice is shown (`setup`, `repo show`, `labels list`, `profile sho
 | `vkm labels list` / `vkm labels values KEY` | the effective definitions with their origin and notices / the values for KEY: its `values`, or the gateway's catalogue, or none (any valid typed value is accepted), and which one was used. Without a qualifying tags entry no catalogue applies and no sign-in is needed. |
 | `vkm profile add/update` | `--label KEY [--required] [--description TEXT] [--value ID[=NAME]]... [--strict] [--source NAME]...` (one label per call), `--no-label KEY`, `--output NAME=FORMAT`, `--output-off NAME`, `--output-default NAME`, `--definitions JSON` (the profile's whole `labels`/`outputs` in one call, used by the dev container relay). `profile show --json` shows the profile's own definitions. |
 | Gateway catalogue | Only when the tags output has an entry of the form `PREFIX${KEY}SUFFIX` with one placeholder: LiteLLM's `/tag/list` entries with that prefix and suffix, stripped. The default `customer:${customer}` qualifies. |
-| Launch marker | `VKM_LAUNCH_LABELS`: compact JSON `{KEY: VALUE or null}` of the `--label` values only. It is never a resolution source. The Claude guard and the OpenCode plugin pass it to `vkm` explicitly (`repo show --launch`), which then treats it as `explicit`. A malformed marker counts as absent. |
-| Claude Code guard | Resolves the directory with the marker's labels as explicit, computes the headers, writes them to `.claude/settings.local.json`, and allows the prompt only when the session's present headers equal them (an absent header equals an omitted one). When the marker sets any label, the local file (shared by every session in the folder) is never written: the session's headers are only compared with the computed ones (`vkm run claude` passes them to its child directly). |
-| Codex | The shell hook and `run` export one variable per header (unset when the header is omitted) and `VKM_ATTRIBUTION=1`; the hook unsets `VKM_ATTRIBUTION` before it runs `vkm`, and when the labels cannot be resolved (also when the profile cannot be loaded) `vkm` unsets it and every `VKM_HEADER_*` variable; `vkm token --require-attribution-env` refuses only when `VKM_ATTRIBUTION` is missing. Setup registers every header the adapter can send, so later definition changes need no new setup. |
+| Launch marker | `VKM_LAUNCH_LABELS`: compact JSON `{KEY: VALUE or null}` of the `--label` values only. It is never a resolution source. The Claude guard, the OpenCode plugin and the shell hook pass it to `vkm` explicitly (`repo show --launch`), which then treats it as `explicit`; so does the check of `vkm token --require-attribution-env`. A malformed marker counts as absent. `vkm run claude` also sets `VKM_LAUNCH_PROFILE`, the profile whose labels the guard then checks. |
+| Claude Code guard | Resolves the directory with the marker's labels as explicit, computes the headers, writes them to `.claude/settings.local.json` (as `vkm claude prepare` does when a session starts), and allows the prompt only when the session's present headers equal them (an absent header equals an omitted one). When the marker sets any label, the local file (shared by every session in the folder) is never written: the session's headers are only compared with the computed ones (`vkm run claude` passes them to its child directly). It also blocks when it fails, when it takes longer than 25 seconds, and when the folder's Claude settings send requests elsewhere than to the gateway. |
+| Codex | The shell hook and `run` export one variable per header (unset when the header is omitted) and `VKM_ATTRIBUTION=1`; the hook unsets `VKM_ATTRIBUTION` before it runs `vkm`, and when the labels cannot be resolved (also when the profile cannot be loaded) `vkm` unsets it and every `VKM_HEADER_*` variable; the hook's `codex` function sets the variables again before each start. `vkm token --require-attribution-env` refuses when `VKM_ATTRIBUTION` is missing, or when the variables are not the ones for the current labels of the folder Codex was started in. With `codex -C DIR` and `vkm run codex -- -C DIR` the folder is `DIR`. Setup registers every header the adapter can send, so later definition changes need no new setup. |
 | OpenCode plugin | asks `vkm repo show --json --launch` per directory and adds `headers` when `complete`; blocks otherwise. |
 | Copilot Chat extension | Status bar: the values of all labels with a value, in order, using catalogue names, joined by ` · `; missing required labels in warning style; `no labels` when none are defined. Tooltip: each label with description and source. Folders of a multi-root window are equivalent when their label values are equal. "Assign labels" opens `vkm repo bind --directory DIR` in a terminal. |
 | Dev containers | The companion's profile answer includes the local profile's own `labels` and `outputs`; the container profile is created in one `profile add ... --definitions JSON` call. Rules given as a local file cannot be copied: the warning now says that the organisation's label definitions are missing in the container. |

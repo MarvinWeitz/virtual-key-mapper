@@ -51,9 +51,10 @@ Commit as "Release X.Y.Z" and open the pull request. The commit message lists th
 entries. Then tell the person the remaining steps, which only a maintainer can do:
 
 1. Merge the pull request.
-2. Actions → Release → Run workflow on `main`. Optionally run it first with "dry run".
-3. Approve the `release` environment. The workflow publishes to PyPI and creates the GitHub
+2. Wait for CI on `main` to pass; the workflow refuses a commit without it.
+3. Actions → Release → Run workflow on `main`. Optionally run it first with "dry run".
+4. Approve the `release` environment. The workflow publishes to PyPI and creates the GitHub
    release `vX.Y.Z` with both `.vsix` files.
-4. Upload `vkm.vsix` and `vkm-host.vsix` to the Visual Studio Marketplace by hand (README, "Releases").
+5. Upload `vkm.vsix` and `vkm-host.vsix` to the Visual Studio Marketplace by hand (README, "Releases").
 
 Never run the Release workflow, push a tag or publish anything yourself.

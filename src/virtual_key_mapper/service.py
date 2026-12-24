@@ -8,7 +8,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Callable, Mapping
 
-from .adapters import Api, Auth, Credential, Gateway, IntegrationContext
+from .adapters import Api, Auth, Credential, Gateway, IntegrationContext, RemovalContext
 from .errors import CredentialError
 from .labels import Attribution, Choice, LabelConfig, LabelDefinition, env_name, validate_key, validate_value
 from .models import list_models
@@ -18,7 +18,7 @@ from .registry import INTEGRATIONS, auth_for, gateway_for, gateway_outputs
 from .repositories import Checkout, RepositoryStore
 from .resolve import failed_document, label_config, load_config, resolve_labels, show_document, write_label_file
 from .rules import RulesLoader
-from .storage import NativeKeyring
+from .storage import NativeKeyring, VaultUnavailable
 
 CLAUDE = Claude()
 
@@ -165,15 +165,35 @@ class Service:
         self.auth.logout(self.notify)
 
     def remove_profile(self) -> bool:
-        """Sign out of the profile and delete it; True when it was the default."""
+        """Sign out of the profile and delete it, also when it is invalid; True when it was the default."""
         active, profiles = self.store.list()
-        if (self.profile_name or active) not in {profile.name for profile in profiles}:
+        name = self.profile_name or active
+        invalid = name in self.store.invalid()
+        if not invalid and name not in {profile.name for profile in profiles}:
             raise CredentialError("Unknown profile; use 'profile list'.")
-        name = self.profile.name
-        self.auth.forget(self.notify)
+        try:
+            auth = self._auth_factory(self.store.sign_in(name), self.store, self._keyring) if invalid else self.auth
+        except VaultUnavailable:
+            # Without a vault nobody could ever sign out here, so the profile would stay forever.
+            self._kept_sign_in(name, "no credential vault is available here")
+        except CredentialError:
+            if not invalid:
+                raise
+            self._kept_sign_in(name, "its gateway or sign-in settings are invalid")
+        else:
+            auth.forget(self.notify)
         was_default = self.store.remove(name)
-        self.notify(f"Tools set up with '{name}' no longer get keys; set them up again with another profile.")
+        self.notify(
+            f"Tools set up with '{name}' no longer get keys; set them up again with another profile, "
+            "or undo their setup with 'vkm setup TOOL --remove'."
+        )
         return was_default
+
+    def _kept_sign_in(self, name: str, reason: str) -> None:
+        self.notify(
+            f"Warning: {reason}, so a stored sign-in for '{name}' could not be deleted or revoked. "
+            "If you signed in with it on this computer, ask the gateway administrator to revoke it."
+        )
 
     def update_profile(self, change: Callable[[Profile], Profile]) -> Profile:
         """Change the profile's label rules, labels or outputs after checking the result; the sign-in stays."""
@@ -205,8 +225,8 @@ class Service:
         return integration.setup(self.integration(token), model, replace)
 
     def remove(self, tool: str) -> list[str]:
-        """Undo what setup wrote for a tool; keep everything else."""
-        return _integration(tool).remove(self.integration(labels=False))
+        """Undo what setup wrote for a tool; keep everything else. Needs no profile: it may be deleted already."""
+        return _integration(tool).remove(RemovalContext(self.store.home))
 
     # Labels
 
@@ -265,8 +285,10 @@ class Service:
         try:
             attribution = self.resolve(directory, checkout, explicit, "ignore")
         except CredentialError as error:
-            return failed_document(config, error, checkout)
-        return show_document(config, attribution, directory, checkout)
+            document = failed_document(config, error, checkout)
+        else:
+            document = show_document(config, attribution, directory, checkout)
+        return {"profile": self.profile.name, **document}
 
     def bindings(self) -> list[dict]:
         """``vkm repo list``: your personal bindings for this profile's gateway."""
@@ -278,7 +300,7 @@ class Service:
     ) -> Binding:
         """Save checked label values as a personal binding, or with ``shared`` in the .vkm file at the checkout root."""
         if shared:
-            path = write_label_file(checkout.root if checkout is not None else directory, labels)
+            path = write_label_file(checkout.root if checkout is not None else directory, labels, replace=replace)
             resolved = self.resolve(directory, checkout)
             for key in labels:
                 label = resolved.get(key)

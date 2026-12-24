@@ -7,7 +7,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .errors import CredentialError
 
-# Appended to HTTP errors; callers that know login will not help drop it (the extensions offer "Sign in" on it).
+# Appended to HTTP errors; callers that know login will not help drop it. The extensions offer "Sign in" only on
+# errors that name the command ('vkm login ...').
 HTTP_ERROR_ADVICE = " Check SSO configuration, membership and login."
 
 REQUEST_TIMEOUT_SECONDS = 20
