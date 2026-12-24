@@ -5,8 +5,10 @@ the two VS Code extensions), newest first. Add your change under "Unreleased" in
 pull request. To release, raise the version and rename "Unreleased" to that version and
 the date.
 
-## Unreleased
+## 0.2.0 - 2026-12-24
 
+- After updating, run `vkm setup TOOL` again for each tool you use (`claude`, `codex`, `opencode`)
+  and open a new terminal, so the fixes below reach them.
 - Security, Windows: vkm no longer runs a `git.exe`, `ssh.exe` or tool that lies in the folder you
   are in. Windows looks there before `PATH`, so a repository with its own `git.exe` could have run
   it as soon as you entered the folder with the shell hook.
@@ -51,7 +53,6 @@ the date.
   profile too, and edit its labels (description, values to choose from, required) and its label
   rules under "Profile settings". Value names may contain commas ("Acme, Inc."), and saving labels
   never changes a value you did not touch.
-  rules under "Profile settings".
 - `vkm setup TOOL --remove` also works after the profile is deleted, and the README explains how to
   uninstall vkm.
 - `vkm profile remove` also deletes a profile on a computer without a credential vault, and one that
@@ -66,7 +67,6 @@ the date.
   `--label` values or the folder; it is refused while a required label has no value. Only model
   requests are forwarded, a changed default profile applies at once with its own key, and an answer
   that the gateway breaks off does not look finished.
-  `--label` values or the folder; it is refused while a required label has no value.
 - When you choose a label value in the terminal and the values are numbers, such as customer IDs, you
   type the value itself. Before, typing `1` could pick the first entry of the list instead of the
   value `1`.
